@@ -257,9 +257,10 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
     return out
 
 
-def maa_run_state(asst_lines: list[str], gui_lines: list[str]) -> str:
-    """MAA 当前是 busy / idle / unknown：取两份日志里时间最晚的那条运行状态信号。
+def maa_run_state(asst_lines: list[str], gui_lines: list[str]) -> tuple[str, datetime | None]:
+    """MAA 当前是 busy / idle / unknown，以及这条状态信号的时间。
 
+    取两份日志里时间最晚的那条运行状态信号。
     asst.log：任务链 / 子任务回调表示在跑；AllTasksCompleted、TaskChainStopped 表示整轮收尾。
     gui.log：RunningState 的 Idle 切换与「Idle state confirmed」。两份日志都没有信号时是 unknown。
     """
@@ -272,7 +273,9 @@ def maa_run_state(asst_lines: list[str], gui_lines: list[str]) -> str:
                 if latest is None or m.group(1) > latest[0]:
                     latest = (m.group(1), state)
                 break
-    return latest[1] if latest else "unknown"
+    if latest is None:
+        return "unknown", None
+    return latest[1], parse_log_time(latest[0][:19])
 
 
 def _asst_signal(line: str) -> str | None:
@@ -303,10 +306,14 @@ def maa_stale_finding(maa_log: Path, asst_lines: list[str], now: datetime) -> di
     """
     gui_log = maa_log.parent / "gui.log"
     gui_lines = tail_text(gui_log, 500_000) if gui_log.is_file() else []
-    state = maa_run_state(asst_lines, gui_lines)
+    state, signal_at = maa_run_state(asst_lines, gui_lines)
     if state == "idle":
         return None
-    age = now - datetime.fromtimestamp(maa_log.stat().st_mtime)
+    # gui.log 刚切到运行中时 asst.log 可能还停在上一轮，停更时长从两者较晚的那个算起
+    last_activity = datetime.fromtimestamp(maa_log.stat().st_mtime)
+    if signal_at is not None and signal_at > last_activity:
+        last_activity = signal_at
+    age = now - last_activity
     if state == "busy" and age > MAA_BUSY_STALE:
         return finding("maa:log_stale", "WARNING", "[AzurPilot] MAA 任务进行中但日志长时间无更新",
                        f"MAA 最后一条运行状态为任务进行中，asst.log 距今 {age}。",

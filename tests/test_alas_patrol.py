@@ -99,6 +99,9 @@ class PatrolTest(unittest.TestCase):
     def test_maa_gui_running_after_completion_wins_by_timestamp(self):
         gui = "[2026-11-23 18:00:00.100][INF][RunningState]           <2> Idle: true to false\n"
         self.assertEqual(len(self._maa_stale(MAA_SUBTASK + MAA_ALL_DONE, gui, 1)), 1)
+        # 定时任务刚开始：gui.log 2 分钟前切到运行中，asst.log 还停在 8 小时前，不算停更
+        gui_just_started = "[2026-11-23 20:13:00.000][INF][RunningState]           <2> Idle: true to false\n"
+        self.assertEqual(self._maa_stale(MAA_SUBTASK + MAA_ALL_DONE, gui_just_started, 8), [])
         gui_idle = "[2026-11-23 10:30:00.000][INF][RunningState]           <2> Idle: false to true\n"
         self.assertEqual(self._maa_stale(MAA_ALL_DONE + MAA_SUBTASK, gui_idle, 1), [])
 
