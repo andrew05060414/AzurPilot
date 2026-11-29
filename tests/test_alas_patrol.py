@@ -15,6 +15,10 @@ _spec.loader.exec_module(patrol)
 
 NOW = datetime(2026, 11, 23, 20, 15, 0)
 STUCK = ["2026-11-23 20:10:00.000 | ERROR | [错误] 游戏状态无法推进", "异常：GameStuckError: Scroll drag page error."]
+MAA_SUBTASK = ('[2026-11-23 10:06:51.075][INF][Px1][Tx1] Assistant::append_callback | SubTaskStart {"task":"Return"}\n'
+               "[2026-11-23 10:06:52.175][TRC][Px1][Tx1] ready to sleep 500\n")
+MAA_ALL_DONE = ("[2026-11-23 10:06:52.685][INF][Px1][Tx1] Assistant::append_callback | "
+                'AllTasksCompleted {"finished_tasks":[10,11],"taskchain":"SwitchTheme"}\n')
 
 
 class PatrolTest(unittest.TestCase):
@@ -61,6 +65,49 @@ class PatrolTest(unittest.TestCase):
                 findings = patrol.maa_findings(maa_log, NOW)
         self.assertEqual(len(findings), 1)
         self.assertNotIn("test-only-payload", json.dumps(findings))
+
+    def _maa_stale(self, asst: str | None, gui: str | None, age_hours: float) -> list[dict]:
+        with TemporaryDirectory() as directory:
+            maa_log = Path(directory) / "asst.log"
+            if asst is not None:
+                maa_log.write_text(asst, encoding="utf-8")
+                mtime = (NOW.timestamp() - age_hours * 3600)
+                os.utime(maa_log, (mtime, mtime))
+            if gui is not None:
+                (Path(directory) / "gui.log").write_text(gui, encoding="utf-8")
+            with patch.object(patrol, "maa_process_running", return_value=True):
+                findings = patrol.maa_findings(maa_log, NOW)
+        return [f for f in findings if f["key"] == "maa:log_stale"]
+
+    def test_maa_idle_after_all_tasks_completed_is_not_stale(self):
+        # PX-2371：10:06 整轮收尾后等 18:00 定时，静默 > 6 小时属于正常待机
+        asst = MAA_SUBTASK + MAA_ALL_DONE
+        gui = ("[2026-11-23 10:06:52.690][INF][RunningState]           <2> Idle: false to true\n"
+               "[2026-11-23 15:08:42.317][INF][RunningState]           <53> Idle state confirmed after 3 checks.\n")
+        self.assertEqual(self._maa_stale(asst, gui, 10), [])
+        self.assertEqual(self._maa_stale(asst, None, 10), [], "gui.log 缺失时只看 asst.log")
+        stopped = MAA_SUBTASK + ("[2026-11-23 10:06:52.685][INF][Px1][Tx1] Assistant::append_callback | "
+                                 'TaskChainStopped {"taskchain":"StartUp"}\n')
+        self.assertEqual(self._maa_stale(stopped, None, 10), [])
+
+    def test_maa_task_in_progress_and_log_stalled_is_stale(self):
+        found = self._maa_stale(MAA_ALL_DONE + MAA_SUBTASK, None, 1)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["severity"], "WARNING")
+        self.assertEqual(self._maa_stale(MAA_ALL_DONE + MAA_SUBTASK, None, 0.2), [], "任务中短暂安静不告警")
+
+    def test_maa_gui_running_after_completion_wins_by_timestamp(self):
+        gui = "[2026-11-23 18:00:00.100][INF][RunningState]           <2> Idle: true to false\n"
+        self.assertEqual(len(self._maa_stale(MAA_SUBTASK + MAA_ALL_DONE, gui, 1)), 1)
+        gui_idle = "[2026-11-23 10:30:00.000][INF][RunningState]           <2> Idle: false to true\n"
+        self.assertEqual(self._maa_stale(MAA_ALL_DONE + MAA_SUBTASK, gui_idle, 1), [])
+
+    def test_maa_unknown_state_falls_back_to_six_hours(self):
+        plain = "[2026-11-23 10:00:00.000][TRC][Px1][Tx1] ready to sleep 500\n"
+        self.assertEqual(self._maa_stale(plain, None, 5), [])
+        found = self._maa_stale(plain, None, 7)
+        self.assertEqual([f["severity"] for f in found], ["INFO"])
+        self.assertEqual(self._maa_stale(None, MAA_ALL_DONE, 10), [], "asst.log 缺失不告警")
 
     def test_malformed_log_timestamp_does_not_hide_valid_findings(self):
         self.assertEqual(len(patrol.stuck_findings(["2026-99-23 20:10:00.000 | ERROR"] + STUCK * 3, NOW)), 1)
