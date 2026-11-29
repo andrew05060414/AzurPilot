@@ -57,6 +57,9 @@ SCROLL_ERROR = "GameStuckError: Scroll drag page error."
 STALLED_REASONS = {
     "task_error", "heartbeat_expired", "heartbeat_absent",
 }
+# WebUI 不可用说明 ALAS / Launcher 没在跑：心跳必然停在旧日志、模拟器也多半没人拉起，
+# 这些都是 alas:webui_down 的衍生现象，不再单独建票（PX-2385）。
+WEBUI_DERIVED_REASONS = {"heartbeat_expired", "heartbeat_absent"}
 HOST_ALERTS = {"alas:webui_down", "alas:ssh_unreachable"}
 WAKE_STARTED = "[AzurPilot] 长时间等待后启动模拟器"
 WARMUP_DONE = "[预热] 提前启动完成"
@@ -177,13 +180,41 @@ def stuck_findings(log_lines: list[str], now: datetime) -> list[dict[str, Any]]:
     return out
 
 
-def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime) -> list[dict[str, Any]]:
+def instance_serial(root: Path, instance: str) -> str | None:
+    """只读取实例配置里的 Alas.Emulator.Serial；读不到、为空或为 auto 时返回 None。"""
+    try:
+        config = json.loads((root / "config" / f"{instance}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    emulator = (config.get("Alas") or {}).get("Emulator") if isinstance(config, dict) else None
+    serial = emulator.get("Serial") if isinstance(emulator, dict) else None
+    if not isinstance(serial, str) or serial.strip().lower() in {"", "auto"}:
+        return None
+    return serial.strip()
+
+
+def emulator_online(summary: dict[str, Any], serial: str | None) -> bool:
+    """实例对应的模拟器是否在线。
+
+    探针默认 serial=auto，只要有任意一台设备在线就报 online；同机还开着别的模拟器
+    （如明日方舟）时会掩盖本实例模拟器掉线。配置了明确串口时改为在 devices_found 里精确核对。
+    """
+    emu = summary.get("emulator") or {}
+    devices = emu.get("devices_found")
+    if serial is None or not isinstance(devices, list):
+        return bool(emu.get("online", True))
+    return any(isinstance(d, dict) and d.get("serial") == serial and d.get("state") == "device"
+               for d in devices)
+
+
+def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
+                  serial: str | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     state = summary.get("state")
     reasons = sorted({reason for reason in (summary.get("stalled_reasons") or [])
                       if isinstance(reason, str) and reason in STALLED_REASONS})
     webui_ok = (summary.get("webui") or {}).get("available", True)
-    emu_ok = (summary.get("emulator") or {}).get("online", True)
+    emu_ok = emulator_online(summary, serial)
     target, emulator_closed = scheduler_wait(lines)
     expected_offline = emulator_closed and target is not None and target > now
 
@@ -191,9 +222,14 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime) -> l
         out.append(finding("alas:webui_down", "WARNING", "[AzurPilot] ALAS WebUI 健康探针失败",
                            "WebUI /healthz 不可用，详细信息见本地探针输出。",
                            ["确认 alas-launcher 进程是否还在；只读检查，不要重启。"]))
-    if not emu_ok and not expected_offline:
-        out.append(finding("alas:emulator_offline", "WARNING", "[AzurPilot] 模拟器 ADB 不在线",
-                           "adb 未检测到在线设备，详细信息见本地探针输出。",
+        derived = [reason for reason in reasons if reason in WEBUI_DERIVED_REASONS]
+        if derived or not emu_ok:
+            log("ALAS WebUI 不可用，不再单独告警衍生现象：" + ",".join(derived + ([] if emu_ok else ["emulator_offline"])))
+        reasons = [reason for reason in reasons if reason not in WEBUI_DERIVED_REASONS]
+    if not emu_ok and not expected_offline and webui_ok:
+        detail = (f"实例配置的模拟器 {serial} 不在 adb 在线设备里，详细信息见本地探针输出。" if serial
+                  else "adb 未检测到在线设备，详细信息见本地探针输出。")
+        out.append(finding("alas:emulator_offline", "WARNING", "[AzurPilot] 模拟器 ADB 不在线", detail,
                            ["确认 MuMu 是否被手动关闭或崩溃；需要 Andrew 在场时再处理。"]))
     if "ssh_unreachable" in (summary.get("stalled_reasons") or []):
         out.append(finding("alas:ssh_unreachable", "WARNING", "[AzurPilot] ALAS SSH 端口无法连接",
@@ -440,6 +476,25 @@ def decide(findings: list[dict[str, Any]], state: dict[str, Any], now: datetime,
     return to_post
 
 
+def unobserved_keys(summary: dict[str, Any], serial: str | None, records: dict[str, Any],
+                    alerts: list[dict[str, Any]]) -> frozenset[str]:
+    """本轮看不到真实状态的实例级告警 key：这些记录不计恢复，免得清掉后对同一件事重发。
+
+    - 模拟器不在线却没报 emulator_offline：合法关模拟器等待中，或 WebUI 离线时被抑制。
+    - WebUI 离线：带心跳原因的 alas:stalled:* 记录（含 heartbeat_expired,task_error 这类组合 key）冻结，
+      等 WebUI 恢复后再按真实心跳决定是恢复还是继续冷却。
+    """
+    keys = set()
+    if not emulator_online(summary, serial) and all(a["key"] != "alas:emulator_offline" for a in alerts):
+        keys.add("alas:emulator_offline")
+    if not (summary.get("webui") or {}).get("available", True):
+        for record in records.values():
+            key = record.get("key", "")
+            if key.startswith("alas:stalled:") and WEBUI_DERIVED_REASONS & set(key.split(":", 2)[2].split(",")):
+                keys.add(key)
+    return frozenset(keys)
+
+
 def render(f: dict[str, Any]) -> str:
     acts = "\n".join(f"{i}. {a}" for i, a in enumerate(f["actions"], 1))
     instance = f"- ALAS 实例：{f['instance']}\n" if "instance" in f else ""
@@ -504,20 +559,20 @@ def main(argv: list[str] | None = None) -> int:
             summary = json.loads(args.fixture.read_text(encoding="utf-8"))["alas_summary"]
         else:
             summary = run_probe(local_offset(), args.instance)
+        serial = instance_serial(ALAS_ROOT, args.instance)
         instance_alerts = []
         host_alerts = maa_findings(maa_log, now)
-        for alert in alas_findings(summary, lines, now):
+        for alert in alas_findings(summary, lines, now, serial):
             if alert["key"] in HOST_ALERTS:
                 host_alerts.append(alert)
             else:
                 alert["instance"] = args.instance
                 alert["fingerprint"] = instance_fingerprint(args.instance, alert["key"])
                 instance_alerts.append(alert)
-        expected_offline = ((summary.get("emulator") or {}).get("online") is False
-                            and not any(alert["key"] == "alas:emulator_offline" for alert in instance_alerts))
         state = load_state(state_path)
         prepare_state(state, args.legacy_state_instance)
         instance_state = state["instances"].setdefault(args.instance, {})
+        unobserved = unobserved_keys(summary, serial, instance_state.get("open", {}), instance_alerts)
         save = not args.dry_run
         if save:
             state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -525,7 +580,6 @@ def main(argv: list[str] | None = None) -> int:
             def deliver(alert: dict[str, Any]) -> None:
                 post(alert, args.dry_run, state_path.parent)
 
-            unobserved = frozenset({"alas:emulator_offline"}) if expected_offline else frozenset()
             posted = len(decide(instance_alerts, instance_state, now, deliver, unobserved))
             posted += len(decide(host_alerts, state, now, deliver))
         finally:

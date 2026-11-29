@@ -119,8 +119,9 @@ class PatrolTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             fixture = root / "fixture.json"
+            # WebUI 离线时模拟器掉线不再单独告警（PX-2385），这里用 SSH 不通凑出「实例级 + 主机级」两张票
             fixture.write_text(json.dumps({"alas_summary": {
-                "webui": {"available": False}, "emulator": {"online": False},
+                "emulator": {"online": False}, "stalled_reasons": ["ssh_unreachable"],
             }}), encoding="utf-8")
             state = root / "custom" / "state.json"
             args = ["--fixture", str(fixture), "--state", str(state), "--alas-log", str(root / "alas.txt"),
@@ -136,7 +137,7 @@ class PatrolTest(unittest.TestCase):
                 with patch.object(patrol, "post") as post:
                     self.assertEqual(patrol.main(args), 0)
                     post.assert_called_once()
-                    self.assertEqual(post.call_args.args[0]["key"], "alas:webui_down")
+                    self.assertEqual(post.call_args.args[0]["key"], "alas:ssh_unreachable")
 
     def test_live_probe_decodes_chinese_and_uses_selected_instance(self):
         with TemporaryDirectory() as directory:
@@ -285,6 +286,127 @@ class PatrolTest(unittest.TestCase):
         alert = {**patrol.finding(key, "WARNING", "t", "d", []), "fingerprint": fp}
         self.assertEqual(patrol.decide([alert], state["instances"]["alas"], NOW), [])
         self.assertEqual(state["legacy_alas"], {})
+
+    # ------------------------------------------------------------ PX-2385
+    def test_webui_down_suppresses_derived_heartbeat_and_emulator_alerts(self):
+        for reason in ("heartbeat_expired", "heartbeat_absent"):
+            with self.subTest(reason=reason):
+                summary = {"state": "stalled", "webui": {"available": False}, "emulator": {"online": False},
+                           "stalled_reasons": ["emulator_offline", "webui_unavailable", reason]}
+                with patch.object(patrol, "log"):
+                    self.assertEqual([f["key"] for f in patrol.alas_findings(summary, [], NOW)],
+                                     ["alas:webui_down"])
+        summary = {"state": "stalled", "webui": {"available": False}, "emulator": {"online": False},
+                   "stalled_reasons": ["webui_unavailable", "heartbeat_expired", "task_error", "ssh_unreachable"]}
+        with patch.object(patrol, "log"):
+            keys = [f["key"] for f in patrol.alas_findings(summary, STUCK * 3, NOW)]
+        # 只抑制衍生现象：task_error、SSH、重复卡住仍照常报
+        self.assertEqual(keys[:3], ["alas:webui_down", "alas:ssh_unreachable", "alas:stalled:task_error"])
+        self.assertTrue(keys[3].startswith("alas:stuck:"))
+
+    def test_webui_up_still_reports_real_stalls(self):
+        for reason in ("heartbeat_expired", "task_error"):
+            with self.subTest(reason=reason):
+                summary = {"state": "stalled", "webui": {"available": True}, "stalled_reasons": [reason]}
+                self.assertEqual([f["key"] for f in patrol.alas_findings(summary, [], NOW)],
+                                 [f"alas:stalled:{reason}"])
+
+    def test_configured_serial_decides_emulator_online(self):
+        ark = {"serial": "127.0.0.1:16480", "state": "device"}
+        summary = {"webui": {"available": True},
+                   "emulator": {"online": True, "serial": "127.0.0.1:16480", "devices_found": [ark]}}
+        found = patrol.alas_findings(summary, [], NOW, "127.0.0.1:16448")
+        self.assertEqual([f["key"] for f in found], ["alas:emulator_offline"])
+        self.assertIn("127.0.0.1:16448", found[0]["detail"])
+        for state, keys in (("device", []), ("offline", ["alas:emulator_offline"])):
+            with self.subTest(state=state):
+                both = {**summary, "emulator": {**summary["emulator"], "devices_found": [
+                    ark, {"serial": "127.0.0.1:16448", "state": state}]}}
+                self.assertEqual([f["key"] for f in patrol.alas_findings(both, [], NOW, "127.0.0.1:16448")], keys)
+        # 没配置串口或探针没给设备列表：沿用探针自己的 online
+        self.assertEqual(patrol.alas_findings(summary, [], NOW, None), [])
+        self.assertEqual(patrol.alas_findings({"emulator": {"online": True}}, [], NOW, "127.0.0.1:16448"), [])
+        lines = ["2026-11-23 20:00:00 | INFO | [AzurPilot] 等待直到 2026-11-24 01:00:00 执行任务 `Commission`",
+                 "2026-11-23 20:00:01 | INFO | [AzurPilot] 等待期间已关闭模拟器"]
+        self.assertEqual(patrol.alas_findings(summary, lines, NOW, "127.0.0.1:16448"), [], "合法关模拟器仍不告警")
+
+    def test_instance_serial_reads_config_and_tolerates_bad_input(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertIsNone(patrol.instance_serial(root, "alas"), "配置目录缺失")
+            (root / "config").mkdir()
+            config = root / "config" / "alas.json"
+            cases = [
+                (json.dumps({"Alas": {"Emulator": {"Serial": " 127.0.0.1:16448 "}}}), "127.0.0.1:16448"),
+                (json.dumps({"Alas": {"Emulator": {"Serial": "auto"}}}), None),
+                (json.dumps({"Alas": {"Emulator": {"Serial": ""}}}), None),
+                (json.dumps({"Alas": {"Emulator": {"Serial": 16448}}}), None),
+                (json.dumps({"Alas": {"Emulator": "x"}}), None),
+                (json.dumps({"Alas": None}), None),
+                (json.dumps([1]), None),
+                ("{not json", None),
+            ]
+            for text, expected in cases:
+                with self.subTest(text=text):
+                    config.write_text(text, encoding="utf-8")
+                    self.assertEqual(patrol.instance_serial(root, "alas"), expected)
+            self.assertIsNone(patrol.instance_serial(root, "other"))
+
+    def _run_main(self, root: Path, summaries: list[dict], now_list: list[str], instance: str = "alas"):
+        args = ["--state", str(root / "state.json"), "--maa-log", str(root / "asst.log"), "--instance", instance]
+        with patch.object(patrol, "ALAS_ROOT", root), patch.object(patrol, "LOG_PATH", root / "patrol.log"), \
+             patch.object(patrol, "run_probe", side_effect=summaries), patch.object(patrol, "post") as post:
+            for now in now_list:
+                self.assertEqual(patrol.main(args + ["--now", now]), 0)
+        return [call.args[0]["key"] for call in post.call_args_list], \
+            json.loads((root / "state.json").read_text(encoding="utf-8"))
+
+    def test_webui_down_replay_px2373_posts_nothing_new(self):
+        # 11-28 重启后 ALAS 未启动：webui_down 已在冷却期，升级巡检后不能再补发 heartbeat_expired
+        down = {"state": "stalled", "webui": {"available": False}, "emulator": {"online": False},
+                "stalled_reasons": ["emulator_offline", "webui_unavailable", "heartbeat_expired"]}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fp = patrol.fingerprint("alas:webui_down")
+            (root / "state.json").write_text(json.dumps({"open": {fp: {
+                "key": "alas:webui_down", "first_seen": "2026-11-23T10:00:00", "last_seen": "2026-11-23T10:00:00",
+                "alerted_at": "2026-11-23T10:00:00", "clean_runs": 0}}}), encoding="utf-8")
+            posted, _ = self._run_main(root, [down] * 3, [str(NOW), "2026-11-23 21:15:00", "2026-11-23 22:15:00"])
+        self.assertEqual(posted, [])
+
+    def test_webui_down_freezes_instance_records_until_webui_returns(self):
+        stalled = {"state": "stalled", "webui": {"available": True}, "emulator": {"online": False},
+                   "stalled_reasons": ["emulator_offline", "heartbeat_expired", "task_error"]}
+        down = {"state": "stalled", "webui": {"available": False}, "emulator": {"online": False},
+                "stalled_reasons": ["emulator_offline", "webui_unavailable", "heartbeat_expired"]}
+        healthy = {"state": "healthy", "webui": {"available": True}, "emulator": {"online": True},
+                   "stalled_reasons": []}
+        times = [f"2026-11-23 {h}:15:00" for h in range(18, 24)]
+        with TemporaryDirectory() as directory:
+            posted, data = self._run_main(Path(directory), [stalled, down, down, down, stalled], times[:5])
+        self.assertEqual(posted, ["alas:emulator_offline", "alas:stalled:heartbeat_expired,task_error",
+                                  "alas:webui_down"], "WebUI 离线 3 轮后恢复、问题仍在：不重发实例级告警")
+        records = data["instances"]["alas"]["open"].values()
+        self.assertEqual(sorted(r["key"] for r in records),
+                         ["alas:emulator_offline", "alas:stalled:heartbeat_expired,task_error"])
+        self.assertTrue(all(r["clean_runs"] == 0 for r in records))
+        with TemporaryDirectory() as directory:
+            _, data = self._run_main(Path(directory), [stalled, down, healthy, healthy], times[:4])
+        self.assertEqual(data["instances"]["alas"]["open"], {}, "WebUI 恢复且健康：2 轮后清掉")
+
+    def test_main_uses_instance_serial_when_other_emulator_is_online(self):
+        ark = {"webui": {"available": True}, "emulator": {
+            "online": True, "serial": "127.0.0.1:16480",
+            "devices_found": [{"serial": "127.0.0.1:16480", "state": "device"}]}}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / "config" / "alas.json").write_text(
+                json.dumps({"Alas": {"Emulator": {"Serial": "127.0.0.1:16448"}}}), encoding="utf-8")
+            posted, _ = self._run_main(root, [ark], [str(NOW)])
+            self.assertEqual(posted, ["alas:emulator_offline"])
+            posted, _ = self._run_main(root, [ark], [str(NOW)], instance="farm")
+            self.assertEqual(posted, [], "没有实例配置时沿用探针结果")
 
 
 if __name__ == "__main__":
