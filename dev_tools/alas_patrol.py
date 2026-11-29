@@ -46,6 +46,13 @@ SECRET_RE = re.compile(
 WAIT_RE = re.compile(r"\[AzurPilot\] 等待直到 (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) 执行任务")
 LINE_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 MAA_TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+MAA_FULL_TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{3})?)\]")
+MAA_CALLBACK_RE = re.compile(r"Assistant::append_callback \| (\w+)")
+MAA_IDLE_CALLBACKS = {"AllTasksCompleted", "TaskChainStopped"}
+MAA_BUSY_CALLBACKS = {"TaskChainStart", "TaskChainCompleted", "TaskChainError", "TaskChainExtraInfo",
+                      "SubTaskStart", "SubTaskCompleted", "SubTaskError", "SubTaskExtraInfo"}
+MAA_BUSY_STALE = timedelta(minutes=30)
+MAA_UNKNOWN_STALE = timedelta(hours=6)
 SCROLL_ERROR = "GameStuckError: Scroll drag page error."
 STALLED_REASONS = {
     "task_error", "heartbeat_expired", "heartbeat_absent",
@@ -243,13 +250,79 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
         out.append(finding(f"maa:err:{group}", "WARNING", "[AzurPilot] MAA 日志报错",
                            f"最近 {window_min} 分钟 asst.log 同类 ERR 出现 {n} 次，详细信息见本地 MAA 日志。",
                            ["对照 MAA 当前任务；只读排查，不要重启 MAA。"]))
-    if maa_process_running() and maa_log.exists():
-        age = now - datetime.fromtimestamp(maa_log.stat().st_mtime)
-        # 仅在日志停更很久且 gui.log 也静默时才算异常；MAA 空闲时日志本来就安静，所以阈值放宽到 6 小时
-        if age > timedelta(hours=6):
-            out.append(finding("maa:log_stale", "INFO", "[AzurPilot] MAA 进程在运行但日志 6 小时无更新",
-                               f"asst.log 距今 {age}。", ["确认 MAA 是否卡在某个任务上。"]))
+    if maa_process_running():
+        stale = maa_stale_finding(maa_log, lines, now)
+        if stale:
+            out.append(stale)
     return out
+
+
+def maa_run_state(asst_lines: list[str], gui_lines: list[str]) -> tuple[str, datetime | None]:
+    """MAA 当前是 busy / idle / unknown，以及这条状态信号的时间。
+
+    取两份日志里时间最晚的那条运行状态信号。
+    asst.log：任务链 / 子任务回调表示在跑；AllTasksCompleted、TaskChainStopped 表示整轮收尾。
+    gui.log：RunningState 的 Idle 切换与「Idle state confirmed」。两份日志都没有信号时是 unknown。
+    """
+    latest: tuple[str, str] | None = None
+    for lines, signal in ((asst_lines, _asst_signal), (gui_lines, _gui_signal)):
+        for line in reversed(lines):
+            m = MAA_FULL_TS_RE.match(line)
+            state = signal(line) if m else None
+            if m and state:
+                if latest is None or m.group(1) > latest[0]:
+                    latest = (m.group(1), state)
+                break
+    if latest is None:
+        return "unknown", None
+    return latest[1], parse_log_time(latest[0][:19])
+
+
+def _asst_signal(line: str) -> str | None:
+    m = MAA_CALLBACK_RE.search(line)
+    if not m:
+        return None
+    if m.group(1) in MAA_IDLE_CALLBACKS:
+        return "idle"
+    return "busy" if m.group(1) in MAA_BUSY_CALLBACKS else None
+
+
+def _gui_signal(line: str) -> str | None:
+    if "[RunningState]" not in line:
+        return None
+    if "Idle: false to true" in line or "Idle state confirmed" in line:
+        return "idle"
+    return "busy" if "Idle: true to false" in line else None
+
+
+def maa_stale_finding(maa_log: Path, asst_lines: list[str], now: datetime) -> dict[str, Any] | None:
+    """MAA 进程在跑时判断日志停更是否异常。
+
+    - 整轮已收尾（idle）：定时任务之间本来就静默 8~10 小时，不告警。
+    - 任务进行中（busy）：MAA 跑任务时每秒都写 asst.log，停更超过 MAA_BUSY_STALE 即视为卡住。
+    - 两份日志都看不出状态（unknown，含 gui.log 缺失且 asst.log 尾部没有回调）：退回 6 小时兜底。
+    TaskChainError 不在这里告警：MAA 会跳过出错的任务链继续跑完一轮，最后仍以 AllTasksCompleted 收尾，
+    多是关卡过期等配置问题；巡检只看「是否卡死」和 asst.log 的 [ERR] 行。
+    """
+    gui_log = maa_log.parent / "gui.log"
+    gui_lines = tail_text(gui_log, 500_000) if gui_log.is_file() else []
+    state, signal_at = maa_run_state(asst_lines, gui_lines)
+    if state == "idle":
+        return None
+    # gui.log 刚切到运行中时 asst.log 可能还停在上一轮，停更时长从两者较晚的那个算起
+    last_activity = datetime.fromtimestamp(maa_log.stat().st_mtime)
+    if signal_at is not None and signal_at > last_activity:
+        last_activity = signal_at
+    age = now - last_activity
+    if state == "busy" and age > MAA_BUSY_STALE:
+        return finding("maa:log_stale", "WARNING", "[AzurPilot] MAA 任务进行中但日志长时间无更新",
+                       f"MAA 最后一条运行状态为任务进行中，asst.log 距今 {age}。",
+                       ["确认 MAA 是否卡在某个任务上；只读排查，不要重启 MAA。"])
+    if state == "unknown" and age > MAA_UNKNOWN_STALE:
+        return finding("maa:log_stale", "INFO", "[AzurPilot] MAA 进程在运行但日志 6 小时无更新",
+                       f"asst.log 距今 {age}，日志里没有可判断空闲或运行中的状态记录。",
+                       ["确认 MAA 是否卡在某个任务上。"])
+    return None
 
 
 def maa_process_running() -> bool:
