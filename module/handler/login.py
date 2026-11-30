@@ -47,6 +47,7 @@ from module.base.timer import Timer
 from module.base.utils import color_similarity_2d, crop
 from module.config.deep import deep_get
 from module.config.utils import read_run_param
+from module.exception import ChannelAccountLoginRequiredError
 from module.handler.assets import *
 from module.logger import logger
 from module.map.assets import *
@@ -94,6 +95,7 @@ class LoginHandler(UI):
 
         confirm_timer = Timer(1.5, count=4).start()
         orientation_timer = Timer(5)
+        tencent_login_confirm = Timer(3, count=3).start()
         login_success = False
         self.device.stuck_record_clear()
         self.device.click_record_clear()
@@ -142,6 +144,15 @@ class LoginHandler(UI):
             # 登录处理
             if self.handle_bilibili_login_record():
                 continue
+            if self.is_tencent_channel_login_required():
+                if tencent_login_confirm.reached():
+                    logger.warning('[登录] 检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，停止自动重试')
+                    raise ChannelAccountLoginRequiredError(
+                        '检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，需要人工重新登录'
+                    )
+                continue
+            else:
+                tencent_login_confirm.reset()
             if self.match_template_color(LOGIN_CHECK, offset=(30, 30), interval=5):
                 self.device.click(LOGIN_CHECK)
                 if not login_success:

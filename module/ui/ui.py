@@ -23,13 +23,15 @@
 继承自 InfoHandler，可处理导航过程中的各种弹窗。
 """
 
+import numpy as np
+
 from module.base.button import Button
 from module.base.decorator import run_once
 from module.base.timer import Timer
 from module.combat.assets import GET_ITEMS_1, GET_ITEMS_2, GET_SHIP
 from module.config.deep import deep_get
-from module.exception import (GameNotRunningError, GamePageUnknownError, GameStuckError,
-                              RequestHumanTakeover)
+from module.exception import (ChannelAccountLoginRequiredError, GameNotRunningError,
+                              GamePageUnknownError, GameStuckError, RequestHumanTakeover)
 from module.exercise.assets import EXERCISE_PREPARATION
 from module.handler.assets import (AUTO_SEARCH_MENU_EXIT, BATTLE_PASS_NEW_SEASON, BATTLE_PASS_NOTICE,
                                    BILIBILI_LOGIN_BUTTON, BILIBILI_LOGIN_RECORD, GAME_TIPS,
@@ -684,6 +686,68 @@ class UI(InfoHandler):
 
         return False
 
+    _TENCENT_CHANNEL_PACKAGE = 'com.tencent.tmgp.bilibili.blhx'
+    # 1280x720 标准分辨率下，腾讯应用宝未登录页底部的「微信登录」(绿)与「QQ登录」(蓝)按钮区域。
+    _TENCENT_WECHAT_LOGIN_AREA = (451, 557, 628, 598)
+    _TENCENT_QQ_LOGIN_AREA = (650, 557, 828, 598)
+    _TENCENT_WECHAT_LOGIN_COLOR = (26, 172, 91)
+    _TENCENT_QQ_LOGIN_COLOR = (69, 125, 202)
+    _TENCENT_LOGIN_COLOR_TOLERANCE = 35
+    _TENCENT_LOGIN_MIN_RATIO = 0.45
+
+    @staticmethod
+    def _scaled_area_color_ratio(image, area, target_rgb, tolerance):
+        """计算缩放后区域内与目标 RGB 接近的像素占比。"""
+        if image is None or getattr(image, 'ndim', 0) != 3 or image.shape[2] < 3:
+            return 0.0
+        height, width = image.shape[:2]
+        if height <= 0 or width <= 0:
+            return 0.0
+        x1 = max(0, min(width, int(round(area[0] * width / 1280))))
+        y1 = max(0, min(height, int(round(area[1] * height / 720))))
+        x2 = max(0, min(width, int(round(area[2] * width / 1280))))
+        y2 = max(0, min(height, int(round(area[3] * height / 720))))
+        if x2 <= x1 or y2 <= y1:
+            return 0.0
+        crop_rgb = image[y1:y2, x1:x2, :3].astype(np.int16)
+        target = np.array(target_rgb, dtype=np.int16)
+        matched = np.max(np.abs(crop_rgb - target), axis=2) <= tolerance
+        return float(np.mean(matched))
+
+    def is_tencent_channel_login_required(self) -> bool:
+        """检测腾讯应用宝渠道服是否已登出并停在「微信登录 / QQ登录」选方式界面。
+
+        应用宝未登录页右下角仍显示 CRIWARE（会命中 LOGIN_CHECK），若不提前拦截，
+        脚本会误判已登录并反复点击空白处触发 GameTooManyClickError 与重启死循环。
+
+        Returns:
+            bool: True 表示当前停在微信/QQ人工登录页，无法自动点击进入。
+        """
+        if (self.config.SERVER != 'cn'
+                or deep_get(self.config.data, 'Alas.Emulator.PackageName', default='')
+                != self._TENCENT_CHANNEL_PACKAGE):
+            return False
+        image = getattr(self.device, 'image', None)
+        if image is None:
+            return False
+        if not self.match_template_color(LOGIN_CHECK, offset=(30, 30)):
+            return False
+        wx_ratio = self._scaled_area_color_ratio(
+            image,
+            self._TENCENT_WECHAT_LOGIN_AREA,
+            self._TENCENT_WECHAT_LOGIN_COLOR,
+            self._TENCENT_LOGIN_COLOR_TOLERANCE,
+        )
+        if wx_ratio < self._TENCENT_LOGIN_MIN_RATIO:
+            return False
+        qq_ratio = self._scaled_area_color_ratio(
+            image,
+            self._TENCENT_QQ_LOGIN_AREA,
+            self._TENCENT_QQ_LOGIN_COLOR,
+            self._TENCENT_LOGIN_COLOR_TOLERANCE,
+        )
+        return qq_ratio >= self._TENCENT_LOGIN_MIN_RATIO
+
     def handle_bilibili_login_record(self):
         """处理 B 站客户端偶发的已保存账号登录记录弹窗。
 
@@ -794,6 +858,10 @@ class UI(InfoHandler):
         # 登录相关
         if self.handle_bilibili_login_record():
             return True
+        if self.is_tencent_channel_login_required():
+            raise ChannelAccountLoginRequiredError(
+                '检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，需要人工重新登录'
+            )
         if self.appear_then_click(LOGIN_CHECK, offset=(30, 30), interval=3):
             return True
         if self.appear_then_click(MAINTENANCE_ANNOUNCE, offset=(30, 30), interval=3):

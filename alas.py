@@ -1201,6 +1201,7 @@ class AzurLaneAutoScript:
         command = inflection.underscore(command)
         self._storage_statistics_failed = False
         self._os_zone_locked_failed = False
+        self._account_login_required = False
         set_task(inflection.camelize(command))
         # 会话按任务隔离；换船入口恢复持久扫描计时，不因任务重开而重扫。
         rotation_context = self.__dict__.setdefault('_fleet_rotation_context', {})
@@ -1262,6 +1263,28 @@ class AzurLaneAutoScript:
             )
             self.save_error_log()
             self._check_sensitive_exit(command, e)
+            return False
+        except ChannelAccountLoginRequiredError as e:
+            logger.error_context(
+                title='游戏账号登录态已失效，需要人工重新登录',
+                reason=str(e),
+                impact='调度器已停止运行，不会继续盲点登录页或重启游戏/模拟器。',
+                action='请在模拟器中手动完成微信或 QQ 登录后，再重新启动 AzurPilot 调度器。',
+                exc=e,
+                level=50,
+            )
+            self.save_error_log()
+            self._account_login_required = True
+            handle_notify(
+                self.config.Error_OnePushConfig,
+                title=f"AzurPilot <{self.config_name}> 需要人工重新登录",
+                content=f"<{self.config_name}> 检测到腾讯应用宝渠道服停在微信/QQ登录页，已停止调度，请手动登录后重启。",
+            )
+            notify_webui(
+                self.config_name,
+                title=f"{self.config_name} 需要重新登录游戏账号",
+                content="检测到微信/QQ登录页，已停止自动重试，请手动登录后再启动。",
+            )
             return False
         except TaskEnd:
             return True
@@ -2835,6 +2858,12 @@ class AzurLaneAutoScript:
                     logger.info('[AzurPilot] 任务因海域未解锁已延期，继续其他任务')
                     del_cached_property(self, 'config')
                     continue
+
+                # 渠道服账号已登出需人工授权，立即停止调度器，避免盲点与重启死循环。
+                if success is False and getattr(self, '_account_login_required', False):
+                    logger.warning('[AzurPilot] 账号登录态已失效，调度器停止运行并等待人工重新登录')
+                    self._stop_daily_summary_scheduler()
+                    return False
 
                 # 检查失败
                 # 任务失败次数统计：可恢复错误 (success == 'recoverable') 不计入失败次数。
