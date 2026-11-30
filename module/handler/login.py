@@ -150,6 +150,11 @@ class LoginHandler(UI):
                     raise ChannelAccountLoginRequiredError(
                         '检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，需要人工重新登录'
                     )
+                # 确认窗口内微信/QQ登录页本就是静止画面；清除静止截图计时，
+                # 避免 Restart.LoginWaitTimeout 设为 1 秒等较小值时先误判 GameStuckError。
+                clear_image_stuck = getattr(self.device, 'clear_image_stuck', None)
+                if clear_image_stuck is not None:
+                    clear_image_stuck()
                 continue
             else:
                 tencent_login_confirm.reset()
