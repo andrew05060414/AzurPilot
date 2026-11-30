@@ -47,7 +47,6 @@ from module.base.timer import Timer
 from module.base.utils import color_similarity_2d, crop
 from module.config.deep import deep_get
 from module.config.utils import read_run_param
-from module.exception import ChannelAccountLoginRequiredError
 from module.handler.assets import *
 from module.logger import logger
 from module.map.assets import *
@@ -147,9 +146,7 @@ class LoginHandler(UI):
             if self.is_tencent_channel_login_required():
                 if tencent_login_confirm.reached():
                     logger.warning('[登录] 检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，停止自动重试')
-                    raise ChannelAccountLoginRequiredError(
-                        '检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，需要人工重新登录'
-                    )
+                    self.raise_tencent_channel_login_required()
                 # 确认窗口内微信/QQ登录页本就是静止画面；清除静止截图计时，
                 # 避免 Restart.LoginWaitTimeout 设为 1 秒等较小值时先误判 GameStuckError。
                 clear_image_stuck = getattr(self.device, 'clear_image_stuck', None)

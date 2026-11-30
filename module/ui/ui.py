@@ -748,6 +748,16 @@ class UI(InfoHandler):
         )
         return qq_ratio >= self._TENCENT_LOGIN_MIN_RATIO
 
+    def raise_tencent_channel_login_required(self, message=None):
+        """抛出渠道服人工登录异常，并在抛出点同步写入不可被业务层降级的停机信号。"""
+        error = ChannelAccountLoginRequiredError(
+            message or '检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，需要人工重新登录'
+        )
+        for holder in (getattr(self, 'device', None), getattr(self, 'config', None)):
+            if holder is not None:
+                setattr(holder, '_account_login_required_error', error)
+        raise error
+
     def handle_bilibili_login_record(self):
         """处理 B 站客户端偶发的已保存账号登录记录弹窗。
 
@@ -859,9 +869,7 @@ class UI(InfoHandler):
         if self.handle_bilibili_login_record():
             return True
         if self.is_tencent_channel_login_required():
-            raise ChannelAccountLoginRequiredError(
-                '检测到腾讯应用宝渠道服停在微信/QQ登录页，账号登录态已失效，需要人工重新登录'
-            )
+            self.raise_tencent_channel_login_required()
         if self.appear_then_click(LOGIN_CHECK, offset=(30, 30), interval=3):
             return True
         if self.appear_then_click(MAINTENANCE_ANNOUNCE, offset=(30, 30), interval=3):

@@ -16,10 +16,16 @@ server.server = 'cn'
 from alas import AzurLaneAutoScript
 from module.base.timer import Timer
 from module.base.utils import load_image
+from module.campaign.fleet_selection import FleetSelectionMixin
+from module.config.config import TaskEnd
 from module.device.device import Device
-from module.exception import ChannelAccountLoginRequiredError, GameStuckError
+from module.event.campaign_sp import CampaignSP
+from module.exception import (
+    ChannelAccountLoginRequiredError, FleetManagementError, GameStuckError, RequestHumanTakeover,
+)
 from module.handler.assets import LOGIN_CHECK
 from module.handler.login import LoginHandler
+from module.meowfficer.score_task import run_meowfficer_score
 from module.scheduler.oil_control import NativeOilControl
 from module.scheduler.runtime import SchedulerRuntime
 from module.ui.page import page_main
@@ -573,6 +579,136 @@ class SchedulerAccountLoginHandlingTests(unittest.TestCase):
 
         self.assertIsNone(selected)
         runtime.engine.resume.assert_not_called()
+
+    def test_fleet_selection_change_ship_propagates_account_login_to_run(self):
+        """F4 回归：低耗换船 _change_ship 不得吞掉 ChannelAccountLoginRequiredError 或停用任务。"""
+        script = AzurLaneAutoScript.__new__(AzurLaneAutoScript)
+        script.config_name = 'alas'
+        script._channel_float_done = True
+        script._account_login_required = False
+        script.save_error_log = Mock()
+        script._restart_emulator_for_task = Mock()
+        script._try_restart_emulator = Mock()
+        script.__dict__['device'] = Mock()
+        script.__dict__['config'] = Mock(
+            Scheduler_Enable=True,
+            Error_OnePushConfig='provider: null',
+        )
+        script.config.cross_get.return_value = False
+        script.config.task_stop.side_effect = TaskEnd()
+
+        selector = object.__new__(FleetSelectionMixin)
+        selector.config = script.config
+        selector.fleet_to_attack = 1
+        selector.fleet_detail_enter_flagship = Mock()
+        selector.fleet_detail_enter = Mock()
+        selector.change_flagship_equip = False
+        selector.change_vanguard_equip = False
+        selector._fleet_detail_enter = Mock(
+            side_effect=ChannelAccountLoginRequiredError('检测到微信/QQ登录页，需要人工登录')
+        )
+        script.__dict__['gems_farming'] = lambda: selector._change_ship('flagship')
+
+        with (
+            patch('alas.logger.error_context') as error_context_mock,
+            patch('alas.handle_notify') as handle_notify_mock,
+            patch('alas.notify_webui') as notify_webui_mock,
+        ):
+            result = script.run('gems_farming', skip_first_screenshot=True)
+
+        self.assertFalse(result)
+        self.assertTrue(script._account_login_required)
+        self.assertTrue(script.config.Scheduler_Enable)
+        script.config.task_stop.assert_not_called()
+        script.config.task_call.assert_not_called()
+        error_context_mock.assert_called_once()
+        handle_notify_mock.assert_called_once()
+        notify_webui_mock.assert_called_once()
+
+    def test_campaign_sp_and_meowfficer_score_propagate_account_login_error(self):
+        """F4 扩展：CampaignSP 与 run_meowfficer_score 的 RequestHumanTakeover 捕获不得吞掉账号登出异常。"""
+        sp = object.__new__(CampaignSP)
+        sp.config = Mock(Campaign_Name='SP', Campaign_Event='event_test')
+        sp.run_count = 0
+        with (
+            patch('module.event.campaign_sp.os.path.exists', return_value=True),
+            patch(
+                'module.event.base.EventBase.run',
+                side_effect=ChannelAccountLoginRequiredError('SP 检测到微信/QQ登录页'),
+            ),
+        ):
+            with self.assertRaises(ChannelAccountLoginRequiredError):
+                sp.run()
+        sp.config.task_delay.assert_not_called()
+
+        with patch(
+            'module.meowfficer.score_task.MeowfficerScore.run',
+            side_effect=ChannelAccountLoginRequiredError('评分任务检测到微信/QQ登录页'),
+        ):
+            with self.assertRaises(ChannelAccountLoginRequiredError):
+                run_meowfficer_score(config=Mock(), device=Mock())
+
+    def test_throw_site_latch_recovers_stop_signal_even_if_business_code_swallows_exception(self):
+        """F4 兜底：即使未知业务层把 ChannelAccountLoginRequiredError 吞掉/转成 TaskEnd/包装成其他异常，_run() 仍强制停机。"""
+        cases = (
+            ('swallow_return', lambda exc: None),
+            ('convert_to_task_end', lambda exc: (_ for _ in ()).throw(TaskEnd())),
+            ('wrap_to_fleet_error', lambda exc: (_ for _ in ()).throw(FleetManagementError('wrapped'))),
+            ('wrap_to_game_stuck', lambda exc: (_ for _ in ()).throw(GameStuckError('wrapped'))),
+        )
+        for case_name, handle_caught in cases:
+            with self.subTest(case=case_name):
+                script = AzurLaneAutoScript.__new__(AzurLaneAutoScript)
+                script.config_name = 'alas'
+                script._channel_float_done = True
+                script._account_login_required = False
+                script.save_error_log = Mock()
+                script._restart_emulator_for_task = Mock()
+                script._try_restart_emulator = Mock()
+                device = Mock(image=build_tencent_expired_login_image())
+                config = Mock(
+                    SERVER='cn',
+                    BUTTON_OFFSET=(30, 30),
+                    Error_OnePushConfig='provider: null',
+                    data={'Alas': {'Emulator': {'PackageName': 'com.tencent.tmgp.bilibili.blhx'}}},
+                )
+                config.cross_get.return_value = False
+                script.__dict__['device'] = device
+                script.__dict__['config'] = config
+
+                ui = object.__new__(UI)
+                ui.config = config
+                ui.device = device
+                ui.interval_timer = {}
+                ui.ui_page_os_popups = Mock(return_value=False)
+                ui.handle_popup_confirm = Mock(return_value=False)
+                ui.handle_urgent_commission = Mock(return_value=False)
+                ui.ui_page_main_popups = Mock(return_value=False)
+                ui.handle_story_skip = Mock(return_value=False)
+
+                def buggy_task():
+                    try:
+                        ui.ui_additional()
+                    except RequestHumanTakeover as exc:
+                        handle_caught(exc)
+
+                script.__dict__['commission'] = buggy_task
+
+                with (
+                    patch('alas.logger.error_context') as error_context_mock,
+                    patch('alas.handle_notify') as handle_notify_mock,
+                    patch('alas.notify_webui') as notify_webui_mock,
+                ):
+                    result = script.run('commission', skip_first_screenshot=True)
+
+                self.assertFalse(result)
+                self.assertTrue(script._account_login_required)
+                script.config.task_call.assert_not_called()
+                script._restart_emulator_for_task.assert_not_called()
+                script._try_restart_emulator.assert_not_called()
+                error_context_mock.assert_called_once()
+                handle_notify_mock.assert_called_once()
+                notify_webui_mock.assert_called_once()
 
 
 if __name__ == '__main__':

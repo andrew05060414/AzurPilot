@@ -15,7 +15,8 @@ from module.equipment.assets import (
     FLEET_ENTER_HARD_2
 )
 from module.exception import (
-    EmulatorNotRunningError, GameStuckError, GameTooManyClickError, RequestHumanTakeover, ScriptError,
+    ChannelAccountLoginRequiredError, EmulatorNotRunningError, GameStuckError, GameTooManyClickError,
+    RequestHumanTakeover, ScriptError,
 )
 from module.retire.retirement import TEMPLATE_COMMON_CV, TEMPLATE_COMMON_DD
 from module.retire.assets import (
@@ -172,6 +173,8 @@ class FleetSelectionMixin:
                 self.apply_equip_code()
                 self._fleet_back()
             return success
+        except ChannelAccountLoginRequiredError:
+            raise
         except (RequestHumanTakeover, GameStuckError, GameTooManyClickError, EmulatorNotRunningError) as exc:
             logger.error(f'[战役-选船] {label}更换未完成：{exc or "无法确认舰队状态"}')
             logger.warning('已停用当前任务，请检查连接、舰队和装备后手动启用，避免自动重试未完成的换船。')

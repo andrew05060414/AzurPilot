@@ -947,6 +947,10 @@ class AzurLaneAutoScript:
                 self.__dict__['device'] = device
             # 与 Restart 任务一致的耐性启动与登录流程（含重试、观察、登录宽容时间）
             LoginHandler(self.config, device=device).app_restart()
+            pending = self._pending_account_login_required_error()
+            if pending is not None:
+                self._handle_account_login_required(pending)
+                return False
             seconds = (current_time() - start).total_seconds()
             attr = (
                 '_warmup_measured_cold_seconds' if cold
@@ -963,6 +967,10 @@ class AzurLaneAutoScript:
             self._handle_account_login_required(e)
             return False
         except Exception as e:
+            pending = self._pending_account_login_required_error()
+            if pending is not None:
+                self._handle_account_login_required(pending)
+                return False
             logger.warning(f'[预热] 任务预热失败，回退到 Restart 恢复: {e}')
             return False
 
@@ -1141,6 +1149,25 @@ class AzurLaneAutoScript:
         if ChannelFloatHandler(self.config, self.device).run():
             self._channel_float_done = True
 
+    def _pending_account_login_required_error(self):
+        """检查 UI/登录层在抛出点记录的账号登出停机异常（避免 Mock 假阳性）。"""
+        for holder_name in ('device', 'config'):
+            holder = self.__dict__.get(holder_name)
+            if holder is None:
+                continue
+            error = holder.__dict__.get('_account_login_required_error')
+            if isinstance(error, ChannelAccountLoginRequiredError):
+                return error
+        return None
+
+    def _clear_account_login_required_state(self):
+        """在新一轮调度器循环入口重置账号登出停机锁存与抛出点标记。"""
+        self._account_login_required = False
+        for holder_name in ('device', 'config'):
+            holder = self.__dict__.get(holder_name)
+            if holder is not None:
+                holder.__dict__.pop('_account_login_required_error', None)
+
     def _handle_account_login_required(self, error):
         """记录渠道服账号登出事件，尽力保存错误现场与发送通知，绝不外抛进入全局恢复。"""
         self._account_login_required = True
@@ -1270,18 +1297,32 @@ class AzurLaneAutoScript:
                     logger.info('[战役续接] 先接管保留关卡，渠道悬浮球检查留待主界面任务')
                 else:
                     self.handle_channel_float()
-            recovery = self.__dict__.get('_campaign_recovery')
-            if recovery is not None and command != 'restart':
-                self._campaign_recovery = None
-                if recovery.ready and recovery.matches(self.config):
-                    self._resuming_campaign_recovery = recovery
-                    try:
-                        recovery.resume(self.config, self.device)
-                    finally:
-                        self._resuming_campaign_recovery = None
-                    return True
-                logger.warning('[战役续接] 重启未完成、凭据过期或配置已改变，回退原任务流程')
-            self.__getattribute__(command)()
+            try:
+                recovery = self.__dict__.get('_campaign_recovery')
+                resumed = False
+                if recovery is not None and command != 'restart':
+                    self._campaign_recovery = None
+                    if recovery.ready and recovery.matches(self.config):
+                        self._resuming_campaign_recovery = recovery
+                        try:
+                            recovery.resume(self.config, self.device)
+                        finally:
+                            self._resuming_campaign_recovery = None
+                        resumed = True
+                    else:
+                        logger.warning('[战役续接] 重启未完成、凭据过期或配置已改变，回退原任务流程')
+                if not resumed:
+                    self.__getattribute__(command)()
+            except Exception as exc:
+                # 若下层业务捕获 RequestHumanTakeover/Exception 后将其吞成 TaskEnd、
+                # FleetManagementError 或其他异常，这里按抛出点记录恢复为停机异常。
+                pending = self._pending_account_login_required_error()
+                if pending is not None and not isinstance(exc, ChannelAccountLoginRequiredError):
+                    raise pending from exc
+                raise
+            pending = self._pending_account_login_required_error()
+            if pending is not None:
+                raise pending
             return True
         except StorageStatisticsError as e:
             logger.error(str(e))
@@ -2768,7 +2809,7 @@ class AzurLaneAutoScript:
         consecutive_global_failures = 0
         RESTART_DELAY = 20
         LONG_WAIT = 300
-        self._account_login_required = False
+        self._clear_account_login_required_state()
 
         while 1:
             task = None
