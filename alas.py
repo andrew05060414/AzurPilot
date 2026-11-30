@@ -117,6 +117,8 @@ class AzurLaneAutoScript:
         self.last_emulator_restart_time = time.monotonic()
         # 渠道服悬浮球会话标志：调度器启动/游戏重启后仅处理一次
         self._channel_float_done = False
+        # 渠道服账号登录态失效停机锁存：一旦置位，选任务与主循环立即干净停机，不再重启
+        self._account_login_required = False
         # 运行监护状态
         self._watchdog_stop = threading.Event()
         self._watchdog_active = False  # 仅在任务执行期间激活
@@ -945,6 +947,10 @@ class AzurLaneAutoScript:
                 self.__dict__['device'] = device
             # 与 Restart 任务一致的耐性启动与登录流程（含重试、观察、登录宽容时间）
             LoginHandler(self.config, device=device).app_restart()
+            pending = self._pending_account_login_required_error()
+            if pending is not None:
+                self._handle_account_login_required(pending)
+                return False
             seconds = (current_time() - start).total_seconds()
             attr = (
                 '_warmup_measured_cold_seconds' if cold
@@ -957,7 +963,14 @@ class AzurLaneAutoScript:
                 f'下次该场景将提前 {self._warmup_duration_text(seconds + 120)} 启动'
             )
             return True
+        except ChannelAccountLoginRequiredError as e:
+            self._handle_account_login_required(e)
+            return False
         except Exception as e:
+            pending = self._pending_account_login_required_error()
+            if pending is not None:
+                self._handle_account_login_required(pending)
+                return False
             logger.warning(f'[预热] 任务预热失败，回退到 Restart 恢复: {e}')
             return False
 
@@ -1136,6 +1149,63 @@ class AzurLaneAutoScript:
         if ChannelFloatHandler(self.config, self.device).run():
             self._channel_float_done = True
 
+    def _pending_account_login_required_error(self):
+        """检查 UI/登录层在抛出点记录的账号登出停机异常（避免 Mock 假阳性）。"""
+        for holder_name in ('device', 'config'):
+            holder = self.__dict__.get(holder_name)
+            if holder is None:
+                continue
+            error = holder.__dict__.get('_account_login_required_error')
+            if isinstance(error, ChannelAccountLoginRequiredError):
+                return error
+        return None
+
+    def _clear_account_login_required_state(self):
+        """在新一轮调度器循环入口重置账号登出停机锁存与抛出点标记。"""
+        self._account_login_required = False
+        for holder_name in ('device', 'config'):
+            holder = self.__dict__.get(holder_name)
+            if holder is not None:
+                holder.__dict__.pop('_account_login_required_error', None)
+
+    def _handle_account_login_required(self, error):
+        """记录渠道服账号登出事件，尽力保存错误现场与发送通知，绝不外抛进入全局恢复。"""
+        self._account_login_required = True
+        logger.error_context(
+            title='游戏账号登录态已失效，需要人工重新登录',
+            reason=str(error),
+            impact='调度器已停止运行，不会继续盲点登录页或重启游戏/模拟器。',
+            action='请在模拟器中手动完成微信或 QQ 登录后，再重新启动 AzurPilot 调度器。',
+            exc=error,
+            level=50,
+        )
+        try:
+            self.save_error_log()
+        except Exception as save_error:
+            logger.warning(f'[AzurPilot] 保存错误日志失败: {save_error}')
+        try:
+            handle_notify(
+                self.config.Error_OnePushConfig,
+                title=f"AzurPilot <{self.config_name}> 需要人工重新登录",
+                content=f"<{self.config_name}> 检测到腾讯应用宝渠道服停在微信/QQ登录页，已停止调度，请手动登录后重启。",
+            )
+        except Exception as notify_error:
+            logger.warning(f'[AzurPilot] 发送重新登录推送通知失败: {notify_error}')
+        try:
+            notify_webui(
+                self.config_name,
+                title=f"{self.config_name} 需要重新登录游戏账号",
+                content="检测到微信/QQ登录页，已停止自动重试，请手动登录后再启动。",
+            )
+        except Exception as notify_error:
+            logger.warning(f'[AzurPilot] 发送重新登录 WebUI 通知失败: {notify_error}')
+
+    def _stop_for_account_login_required(self):
+        """账号登录态失效时干净停止调度器循环。"""
+        logger.warning('[AzurPilot] 账号登录态已失效，调度器停止运行并等待人工重新登录')
+        self._stop_daily_summary_scheduler()
+        return False
+
     def _check_error_recovery(self, command, error):
         """异常处理关闭时保留错误现场并退出，禁止进入自动恢复分支。"""
         if self.config.Error_HandleError:
@@ -1201,6 +1271,8 @@ class AzurLaneAutoScript:
         command = inflection.underscore(command)
         self._storage_statistics_failed = False
         self._os_zone_locked_failed = False
+        if getattr(self, '_account_login_required', False):
+            return False
         set_task(inflection.camelize(command))
         # 会话按任务隔离；换船入口恢复持久扫描计时，不因任务重开而重扫。
         rotation_context = self.__dict__.setdefault('_fleet_rotation_context', {})
@@ -1225,18 +1297,32 @@ class AzurLaneAutoScript:
                     logger.info('[战役续接] 先接管保留关卡，渠道悬浮球检查留待主界面任务')
                 else:
                     self.handle_channel_float()
-            recovery = self.__dict__.get('_campaign_recovery')
-            if recovery is not None and command != 'restart':
-                self._campaign_recovery = None
-                if recovery.ready and recovery.matches(self.config):
-                    self._resuming_campaign_recovery = recovery
-                    try:
-                        recovery.resume(self.config, self.device)
-                    finally:
-                        self._resuming_campaign_recovery = None
-                    return True
-                logger.warning('[战役续接] 重启未完成、凭据过期或配置已改变，回退原任务流程')
-            self.__getattribute__(command)()
+            try:
+                recovery = self.__dict__.get('_campaign_recovery')
+                resumed = False
+                if recovery is not None and command != 'restart':
+                    self._campaign_recovery = None
+                    if recovery.ready and recovery.matches(self.config):
+                        self._resuming_campaign_recovery = recovery
+                        try:
+                            recovery.resume(self.config, self.device)
+                        finally:
+                            self._resuming_campaign_recovery = None
+                        resumed = True
+                    else:
+                        logger.warning('[战役续接] 重启未完成、凭据过期或配置已改变，回退原任务流程')
+                if not resumed:
+                    self.__getattribute__(command)()
+            except Exception as exc:
+                # 若下层业务捕获 RequestHumanTakeover/Exception 后将其吞成 TaskEnd、
+                # FleetManagementError 或其他异常，这里按抛出点记录恢复为停机异常。
+                pending = self._pending_account_login_required_error()
+                if pending is not None and not isinstance(exc, ChannelAccountLoginRequiredError):
+                    raise pending from exc
+                raise
+            pending = self._pending_account_login_required_error()
+            if pending is not None:
+                raise pending
             return True
         except StorageStatisticsError as e:
             logger.error(str(e))
@@ -1262,6 +1348,9 @@ class AzurLaneAutoScript:
             )
             self.save_error_log()
             self._check_sensitive_exit(command, e)
+            return False
+        except ChannelAccountLoginRequiredError as e:
+            self._handle_account_login_required(e)
             return False
         except TaskEnd:
             return True
@@ -2422,9 +2511,13 @@ class AzurLaneAutoScript:
         from module.config.config import name_to_function
         while True:
             task = self._get_next_task()
+            if task is None or getattr(self, '_account_login_required', False):
+                return None
             runtime = self.__dict__['_program_runtime']
             if runtime.mode == 'native' and runtime.oil_control.running_task is None:
                 selected = runtime.oil_control.select(task)
+                if getattr(self, '_account_login_required', False):
+                    return None
                 if selected is None:
                     continue
                 if selected != task:
@@ -2441,7 +2534,7 @@ class AzurLaneAutoScript:
         选择等待策略（关闭游戏 / 前往主页 / 停留原地），然后阻塞等待。
 
         Returns:
-            str: 下一个任务的方法名（如 'Restart'、'Commission'）。
+            str | None: 下一个任务的方法名（如 'Restart'、'Commission'）；若账号登出需停机则返回 None。
         """
         from module.scheduler.runtime import SchedulerRuntime
         from module.config.config import name_to_function
@@ -2450,6 +2543,8 @@ class AzurLaneAutoScript:
             runtime = self.__dict__['_program_runtime'] = SchedulerRuntime(self)
         while 1:
             selected = runtime.next_task()
+            if getattr(self, '_account_login_required', False):
+                return None
             if selected is not None:
                 self.config.task = name_to_function(selected)
                 self.config.bind(self.config.task)
@@ -2519,6 +2614,8 @@ class AzurLaneAutoScript:
                                 del_cached_property(self, 'config')
                                 continue
                             break
+                        if getattr(self, '_account_login_required', False):
+                            return None
                         # 预热失败：与现状一致，交由 Restart 有耐心地恢复
                         self.config.task_call('Restart')
                         del_cached_property(self, 'config')
@@ -2548,6 +2645,8 @@ class AzurLaneAutoScript:
                                 del_cached_property(self, 'config')
                                 continue
                             break
+                        if getattr(self, '_account_login_required', False):
+                            return None
                         self.config.task_call('Restart')
                         del_cached_property(self, 'config')
                         continue
@@ -2597,6 +2696,8 @@ class AzurLaneAutoScript:
                 elif method == 'goto_main':
                     logger.info('[AzurPilot] 等待期间前往主页面')
                     self.run('goto_main')
+                    if getattr(self, '_account_login_required', False):
+                        return None
                     release_resources()
                     self.device.release_during_wait()
                     if not self.wait_until(task.next_run):
@@ -2708,6 +2809,7 @@ class AzurLaneAutoScript:
         consecutive_global_failures = 0
         RESTART_DELAY = 20
         LONG_WAIT = 300
+        self._clear_account_login_required_state()
 
         while 1:
             task = None
@@ -2750,6 +2852,8 @@ class AzurLaneAutoScript:
 
                 # 获取任务
                 task = self.get_next_task()
+                if task is None or getattr(self, '_account_login_required', False):
+                    return self._stop_for_account_login_required()
                 if task == 'Restart':
                     # 即使存在旧的冷却记录，也必须放行重启；敏感任务检查仍由恢复入口执行。
                     self.task_restart_delays.pop(task, None)
@@ -2804,6 +2908,10 @@ class AzurLaneAutoScript:
                         runtime.task_finished(task, success)
                 logger.info(f'[AzurPilot] 调度器: 结束任务 `{task}`')
                 self.is_first_task = False
+
+                # 渠道服账号已登出需人工授权，立即停止调度器，避免盲点与重启死循环。
+                if getattr(self, '_account_login_required', False):
+                    return self._stop_for_account_login_required()
 
                 # 每任务推送通知（须在 config_generated 刷新前读取）
                 if success is not None:
@@ -2928,6 +3036,11 @@ class AzurLaneAutoScript:
                 else:
                     self._stop_daily_summary_scheduler()
                     return False
+
+            except ChannelAccountLoginRequiredError as e:
+                if not getattr(self, '_account_login_required', False):
+                    self._handle_account_login_required(e)
+                return self._stop_for_account_login_required()
 
             # 捕获全局异常并执行重启
             # 开启异常处理时，未处理异常通过指数退避重试恢复；关闭时保存现场并退出。

@@ -120,6 +120,8 @@ class SchedulerRuntime:
 
     def next_task(self):
         while True:
+            if getattr(self.script, '_account_login_required', False):
+                return None
             try:
                 self.load_program()
                 self.attach(self.script.config)
@@ -155,6 +157,8 @@ class SchedulerRuntime:
                 if effect.kind == 'refresh':
                     names = effect.payload['resources']
                     success = self.refresh(names)
+                    if getattr(self.script, '_account_login_required', False):
+                        return None
                     self.engine.resume(success)
                     continue
                 if effect.kind == 'wait':

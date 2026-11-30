@@ -23,7 +23,7 @@ from datetime import datetime
 from rich.table import Table
 
 from module.config.config import AzurLaneConfig
-from module.exception import RequestHumanTakeover
+from module.exception import ChannelAccountLoginRequiredError, RequestHumanTakeover
 from module.logger import logger
 from module.meowfficer.score import evaluate
 from module.meowfficer.score_report import render_text
@@ -389,6 +389,8 @@ def run_meowfficer_score(config, device=None):
     try:
         MeowfficerScore(config, device=device, task='MeowfficerScore').run()
         return True
+    except ChannelAccountLoginRequiredError:
+        raise
     except RequestHumanTakeover:
         logger.critical('[指挥喵-评分] 错误 请求人类接管')
         return False

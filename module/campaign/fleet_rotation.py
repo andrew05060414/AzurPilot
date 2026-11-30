@@ -7,7 +7,10 @@ from module.campaign.fleet_rotation_emotion import RotationEmotion, selected_mor
 from module.config.time_source import now
 from module.device.control import control_interval
 from module.equipment.fleet_rotation import FleetRotationEquipment
-from module.exception import FleetManagementError, GameStuckError, GameTooManyClickError, RequestHumanTakeover
+from module.exception import (
+    ChannelAccountLoginRequiredError, FleetManagementError, GameStuckError, GameTooManyClickError,
+    RequestHumanTakeover,
+)
 from module.logger import logger
 from module.retire.fleet_management import FleetManagement
 from module.runtime.fleet_rotation import (ROTATION_PATH, active_fleets, begin_round, calibration_changes,
@@ -357,6 +360,8 @@ def preflight_rotation(runner, battle, mode):
         if checked_this_round and not goals(config):
             mark_checked(config, context)
         return visited
+    except ChannelAccountLoginRequiredError:
+        raise
     except (GameStuckError, GameTooManyClickError, RequestHumanTakeover) as exc:
         changed = {number: {1: None} for target, progress in states.items() if isinstance(progress, dict)
                    and progress.get('source') and (progress.get('done') or progress.get('pending'))

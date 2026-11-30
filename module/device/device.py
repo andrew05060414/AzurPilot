@@ -398,6 +398,11 @@ class Device(Screenshot, Control, AppControl, Input):
         self.stuck_timer_long.reset()
         self._stuck_image_timer.clear()
 
+    def clear_image_stuck(self):
+        """清除静止截图卡死状态，供已知静止的短确认窗口使用。"""
+        self._prev_fingerprint = None
+        self._stuck_image_timer.clear()
+
     @contextmanager
     def stuck_timeout_override(self, image_stuck=None, long_wait=None):
         """临时覆盖卡死检测的超时阈值，退出上下文后自动恢复。
