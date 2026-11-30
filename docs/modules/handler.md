@@ -138,6 +138,8 @@ flowchart TD
 
 国服 B 站客户端（`com.bilibili.azurlane`）偶尔会在游戏开始画面上显示「登录记录」弹窗。登录循环会先用固定的弹窗标题和粉色「登录」按钮确认该状态，再点击当前已保存账号的登录按钮，下一帧继续原有登录流程；不读取账号名称，也不切换账号。导航中的 `ui_additional()` 复用同一处理入口。离线截图回放见 `tests/test_bilibili_login_record.py`。
 
+国服腾讯应用宝渠道服（`com.tencent.tmgp.bilibili.blhx`）账号登出后停在「微信登录 / QQ登录」选方式页时，右下角 CRIWARE 图标仍会命中 `LOGIN_CHECK`。`UI.is_tencent_channel_login_required()` 额外校验底部微信（绿）与 QQ（蓝）双按钮色块；`_handle_app_login()` 中以 `tencent_login_confirm = Timer(3, count=3)` 确认，受 `Timer.reached()` 严格不等式（`_access > count` 且耗时 `> limit`）约束，从第 4 帧起且满 3 秒后才抛出 `ChannelAccountLoginRequiredError` 停止调度器，避免启动过渡帧误判；导航期间 `ui_additional()` 命中同条件也会直接抛出该异常。离线回放见 `tests/test_tencent_channel_login_required.py`。
+
 `ui_page_main_popups()` 返回 `True` 只表示本帧已执行操作，登录循环会继续截图，不能直接视为登录完成。自选轻量复刻选择页由该公共入口识别 `CAPSULE_RERUN_CHECK` 后复用 `BACK_ARROW_WHITE` 返回；重启游戏仍可能再次展示，因此需显式退出并持续确认主界面。离线回放见 `tests/test_capsule_rerun_login.py`。
 
 `app_restart()` 是带恢复梯度的重启状态机：

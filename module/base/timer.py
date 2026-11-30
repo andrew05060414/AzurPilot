@@ -100,7 +100,7 @@ class Timer:
 
         Args:
             limit (int | float): 时间限制（秒）。
-            count (int): 访问次数限制，默认为 0。
+            count (int): 访问次数阈值，默认为 0（reached() 按 _access > count 判断，即第 count + 1 次访问起才可能通过）。
         """
         self.limit = limit
         self.count = count
@@ -182,8 +182,10 @@ class Timer:
     def reached(self):
         """判断计时器是否已达到触发条件。
 
-        每次调用 reached() 都会被计为一次访问。
-        需要同时满足访问次数和时间限制才会返回 True。
+        每次调用 reached() 都会先将访问计数加 1，再判断严格不等式
+        ``_access > count`` 与 ``elapsed > limit`` 是否同时成立；
+        因此启动后需从第 ``count + 1`` 次访问起且耗时超过 ``limit`` 秒才会返回 True
+        （例如 ``Timer(3, count=3)`` 从第 4 次访问起且耗时超过 3 秒才通过）。
 
         Returns:
             bool: 达到条件返回 True；计时器未启动时始终返回 True（用于首次快速尝试）。

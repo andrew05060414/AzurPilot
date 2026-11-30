@@ -94,6 +94,8 @@ class LoginHandler(UI):
 
         confirm_timer = Timer(1.5, count=4).start()
         orientation_timer = Timer(5)
+        # Timer.reached() 要求 _access > count 且耗时 > limit，
+        # count=3 时实际从第 4 帧起且耗时超过 3 秒（满 3 秒）才通过确认。
         tencent_login_confirm = Timer(3, count=3).start()
         login_success = False
         self.device.stuck_record_clear()
