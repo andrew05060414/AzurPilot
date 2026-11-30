@@ -147,7 +147,7 @@ module/base/
 
 ### Timer（timer.py）
 
-双重计数：`reached()` 需**同时**满足「经过时间 > limit」和「访问次数 > count」。`count` 的价值在慢设备：截图一次可能耗时超过 `limit`，纯时间条件会让 interval 门控失效（每次循环都已超时）；访问次数按 `Timer.from_seconds(limit, speed≈0.5s)` 从预期截图速度推算，保证两次触发之间至少隔 `count` 次循环迭代。
+双重计数：`reached()` 会先将访问计数加 1，再判断严格不等式「经过时间 > limit」和「访问次数 > count」（启动后需从第 `count + 1` 次访问起且耗时超过 `limit` 秒才通过，如 `Timer(3, count=3)` 为第 4 帧起且满 3 秒）。`count` 的价值在慢设备：截图一次可能耗时超过 `limit`，纯时间条件会让 interval 门控失效（每次循环都已超时）；访问次数按 `Timer.from_seconds(limit, speed≈0.5s)` 从预期截图速度推算，保证两次触发之间至少隔 `count` 次循环迭代。
 
 未 `start()` 的 Timer 每次 `reached()` 返回 `True`（首次快速尝试）；`clear()` 后回到该状态（立即放行），`reset()` 则重新计时。`interval_reset()`（重新计时）与 `interval_clear()`（立即放行）的差异正来源于此。
 
