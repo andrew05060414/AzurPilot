@@ -218,6 +218,11 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
     target, emulator_closed = scheduler_wait(lines)
     expected_offline = emulator_closed and target is not None and target > now
 
+    if "heartbeat_expired" in reasons and scheduler_is_sleeping(lines, now):
+        log("ALAS 心跳过期，但调度器在合法等待，不告警")
+        reasons.remove("heartbeat_expired")
+    # WebUI 离线只隐藏衍生原因，不能让同一个故障换指纹绕过冷却。
+    stalled_key = "alas:stalled:" + ",".join(reasons)
     if not webui_ok:
         out.append(finding("alas:webui_down", "WARNING", "[AzurPilot] ALAS WebUI 健康探针失败",
                            "WebUI /healthz 不可用，详细信息见本地探针输出。",
@@ -235,12 +240,9 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
         out.append(finding("alas:ssh_unreachable", "WARNING", "[AzurPilot] ALAS SSH 端口无法连接",
                            "SSH 端口连接失败，详细信息见本地探针输出。",
                            ["检查 SSH 服务状态和网络；不要自动重启服务。"]))
-    if "heartbeat_expired" in reasons and scheduler_is_sleeping(lines, now):
-        log("ALAS 心跳过期，但调度器在合法等待，不告警")
-        reasons.remove("heartbeat_expired")
     if state in ("stalled", "degraded") and reasons:
         out.append(finding(
-            "alas:stalled:" + ",".join(reasons), "WARNING",
+            stalled_key, "WARNING",
             "[AzurPilot] ALAS 实例运行受阻：" + ",".join(reasons),
             f"state={state}，原因={','.join(reasons)}。详细信息见本地探针输出。",
             ["在 WebUI 和日志里对照状态；若调度器死锁，需 Andrew 手动退出并重开 Launcher。"]))

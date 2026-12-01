@@ -299,9 +299,13 @@ class PatrolTest(unittest.TestCase):
         summary = {"state": "stalled", "webui": {"available": False}, "emulator": {"online": False},
                    "stalled_reasons": ["webui_unavailable", "heartbeat_expired", "task_error", "ssh_unreachable"]}
         with patch.object(patrol, "log"):
-            keys = [f["key"] for f in patrol.alas_findings(summary, STUCK * 3, NOW)]
+            alerts = patrol.alas_findings(summary, STUCK * 3, NOW)
+            keys = [f["key"] for f in alerts]
         # 只抑制衍生现象：task_error、SSH、重复卡住仍照常报
-        self.assertEqual(keys[:3], ["alas:webui_down", "alas:ssh_unreachable", "alas:stalled:task_error"])
+        self.assertEqual(keys[:3], ["alas:webui_down", "alas:ssh_unreachable", "alas:stalled:heartbeat_expired,task_error"])
+        self.assertIn("task_error", alerts[2]["title"])
+        self.assertNotIn("heartbeat_expired", alerts[2]["title"])
+        self.assertNotIn("heartbeat_expired", alerts[2]["detail"])
         self.assertTrue(keys[3].startswith("alas:stuck:"))
 
     def test_webui_up_still_reports_real_stalls(self):
@@ -360,6 +364,32 @@ class PatrolTest(unittest.TestCase):
                 self.assertEqual(patrol.main(args + ["--now", now]), 0)
         return [call.args[0]["key"] for call in post.call_args_list], \
             json.loads((root / "state.json").read_text(encoding="utf-8"))
+
+    def test_webui_down_preserves_mixed_stall_cooldown(self):
+        key = "alas:stalled:heartbeat_expired,task_error"
+        mixed = {"state": "stalled", "stalled_reasons": ["task_error", "heartbeat_expired"]}
+        down = {"webui": {"available": False}}
+        times = [f"2026-11-23 {h}:15:00" for h in range(18, 23)]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            posted, _ = self._run_main(root, [down, mixed], times[:2])
+            self.assertEqual(posted, ["alas:webui_down", key])
+            posted, data = self._run_main(root, [{**mixed, **down}] * 2 + [mixed], times[2:])
+            self.assertEqual(posted, [])
+            records = data["instances"]["alas"]["open"]
+            self.assertEqual(list(records), [patrol.instance_fingerprint("alas", key)])
+            self.assertEqual(next(iter(records.values()))["alerted_at"], "2026-11-23T19:15:00")
+
+    def test_new_task_error_during_webui_outage_still_posts(self):
+        heartbeat = {"state": "stalled", "stalled_reasons": ["heartbeat_expired"]}
+        down = {**heartbeat, "webui": {"available": False}}
+        mixed = {**down, "stalled_reasons": ["heartbeat_expired", "task_error"]}
+        times = [f"2026-11-23 {h}:15:00" for h in range(18, 22)]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._run_main(root, [heartbeat, down], times[:2])
+            posted, _ = self._run_main(root, [mixed, mixed], times[2:])
+            self.assertEqual(posted, ["alas:stalled:heartbeat_expired,task_error"])
 
     def test_webui_down_replay_px2373_posts_nothing_new(self):
         # 11-28 重启后 ALAS 未启动：webui_down 已在冷却期，升级巡检后不能再补发 heartbeat_expired
