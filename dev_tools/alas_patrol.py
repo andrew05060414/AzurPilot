@@ -52,6 +52,24 @@ MAA_IDLE_CALLBACKS = {"AllTasksCompleted", "TaskChainStopped"}
 MAA_BUSY_CALLBACKS = {"TaskChainStart", "TaskChainCompleted", "TaskChainError", "TaskChainExtraInfo",
                       "SubTaskStart", "SubTaskCompleted", "SubTaskError", "SubTaskExtraInfo"}
 MAA_BUSY_STALE = timedelta(minutes=30)
+# MAA Core 正常运行时也会打的 [ERR]（PX-2387，2026-11 起 asst.log 实机核对），整行消息精确匹配才过滤：
+# - FightSeries-OldMethodFlag：国服 tasks.json 故意不定义这个旧连战方式探针，每次配置连战都成对报一次
+# - set_specific_support_unit：任务队列初始化时没指定助战干员的常态提示
+# - MedicineCounterTaskPlugin：理智药界面减号图标识别失败后回退，紧接着正常开始行动
+MAA_BENIGN_ERRORS = frozenset({
+    "Unknown task: FightSeries-OldMethodFlag",
+    "Task FightSeries-OldMethodFlag not found",
+    "asst::BattleFormationTask::set_specific_support_unit | Current support unit usage is not "
+    "SupportUnitUsage::Specific",
+    "asst::MedicineCounterTaskPlugin::init_count medicine reduce icon analyze failed",
+})
+# MAA 正常退出（gui.log 有退出记录、进程已不在）前这段时间里的断连 [ERR] 是关模拟器 / 关 MAA 的连带现象
+MAA_EXIT_GRACE = timedelta(seconds=60)
+MAA_GUI_EXITED = ("Shutdown called by `OnClose`", "MaaAssistantArknights GUI exited")
+MAA_GUI_STARTED = "MaaAssistantArknights GUI started"
+# 只在干活时才出现的日志类告警：干净几轮后不清记录，冷却期内复发不重复建票（PX-2387）
+COOLDOWN_STICKY_PREFIXES = ("maa:err:",)
+STDERR_SUMMARY_CHARS = 300
 MAA_UNKNOWN_STALE = timedelta(hours=6)
 SCROLL_ERROR = "GameStuckError: Scroll drag page error."
 STALLED_REASONS = {
@@ -352,6 +370,8 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
     if not maa_log or not maa_log.exists():
         return []
     lines = tail_text(maa_log, 500_000)
+    running = maa_process_running()
+    exited_at = None if running else maa_normal_exit_time(maa_log.parent / "gui.log")
     cutoff = now - timedelta(minutes=window_min)
     errs: dict[str, int] = {}
     for line in lines:
@@ -361,7 +381,11 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
         event_time = parse_log_time(m.group(1))
         if event_time is None or not cutoff <= event_time <= now:
             continue
+        if exited_at is not None and exited_at - MAA_EXIT_GRACE <= event_time <= exited_at:
+            continue
         msg = re.sub(r"\[P\w+\]\[T\w+\]\s*", "", line.split("[ERR]", 1)[1])
+        if msg.strip() in MAA_BENIGN_ERRORS:
+            continue
         group = log_group(re.sub(r"\d+", "N", sanitize(msg)))
         errs[group] = errs.get(group, 0) + 1
     out = []
@@ -369,11 +393,26 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
         out.append(finding(f"maa:err:{group}", "WARNING", "[AzurPilot] MAA 日志报错",
                            f"最近 {window_min} 分钟 asst.log 同类 ERR 出现 {n} 次，详细信息见本地 MAA 日志。",
                            ["对照 MAA 当前任务；只读排查，不要重启 MAA。"]))
-    if maa_process_running():
+    if running:
         stale = maa_stale_finding(maa_log, lines, now)
         if stale:
             out.append(stale)
     return out
+
+
+def maa_normal_exit_time(gui_log: Path) -> datetime | None:
+    """gui.log 最后一条启动 / 退出记录是正常退出时返回退出时间；之后又启动过、或没有记录（含崩溃）返回 None。"""
+    if not gui_log.is_file():
+        return None
+    for line in reversed(tail_text(gui_log, 200_000)):
+        m = MAA_FULL_TS_RE.match(line)
+        if not m:
+            continue
+        if MAA_GUI_STARTED in line:
+            return None
+        if any(marker in line for marker in MAA_GUI_EXITED):
+            return parse_log_time(m.group(1)[:19])
+    return None
 
 
 def maa_run_state(asst_lines: list[str], gui_lines: list[str]) -> tuple[str, datetime | None]:
@@ -446,9 +485,10 @@ def maa_stale_finding(maa_log: Path, asst_lines: list[str], now: datetime) -> di
 
 def maa_process_running() -> bool:
     try:
+        # 按字节比对：tasklist 输出系统代码页（中文系统是 GBK），用 UTF-8 解码会在读线程里抛 UnicodeDecodeError
         r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq MAA.exe", "/NH"], capture_output=True,
-                           text=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return "MAA.exe" in r.stdout
+                           timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return b"MAA.exe" in r.stdout
     except Exception:
         return False
 
@@ -554,9 +594,15 @@ def decide(findings: list[dict[str, Any]], state: dict[str, Any], now: datetime,
     for fp in list(open_):
         if fp not in seen and open_[fp]["key"] not in unobserved:
             open_[fp]["clean_runs"] = open_[fp].get("clean_runs", 0) + 1
-            if open_[fp]["clean_runs"] >= RECOVER_AFTER_CLEAN_RUNS:
+            if open_[fp]["clean_runs"] >= RECOVER_AFTER_CLEAN_RUNS and not cooldown_sticky(open_[fp], now):
                 del open_[fp]
     return to_post
+
+
+def cooldown_sticky(record: dict[str, Any], now: datetime) -> bool:
+    """MAA [ERR] 只在刷图时出现，30 分钟窗口一过就「干净」；冷却期内保留记录，免得下一轮刷图再建票。"""
+    return (record.get("key", "").startswith(COOLDOWN_STICKY_PREFIXES)
+            and now - datetime.fromisoformat(record["alerted_at"]) < timedelta(hours=COOLDOWN_HOURS))
 
 
 def unobserved_keys(summary: dict[str, Any], serial: str | None, records: dict[str, Any],
@@ -617,10 +663,12 @@ def post(f: dict[str, Any], dry_run: bool, state_dir: Path) -> None:
         desc.write_text(body, encoding="utf-8")
         r = subprocess.run([cli, "issue", "create", "--title", f["title"], "--description-file", str(desc),
                             "--allow-external-file", "--assignee", "领航员-TB", "--output", "json"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
+                           text=True, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
-        raise PatrolCommandError(f"multica issue create exit {r.returncode}")
+        reason = sanitize(" ".join((r.stderr or "").split()))[:STDERR_SUMMARY_CHARS]
+        raise PatrolCommandError(f"multica issue create exit {r.returncode}" + (f": {reason}" if reason else ""))
     log(f"已建票 {f['fingerprint']} {f['title']}")
 
 
