@@ -193,17 +193,98 @@ def instance_serial(root: Path, instance: str) -> str | None:
     return serial.strip()
 
 
+def revise_serial(serial: str) -> str:
+    """与 module/device/connection_attr.py 的 revise_serial 同规则：修正手填串口的常见笔误。"""
+    serial = serial.strip().replace(" ", "")
+    serial = serial.replace("。", ".").replace("，", ".").replace(",", ".").replace("：", ":")
+    serial = serial.replace("127.0.0.1.", "127.0.0.1:")
+    if "." in serial:
+        left, _, right = serial.partition(".")
+        if left.isdigit() and right.isdigit() and 5500 < int(left) < 6000 and 16300 < int(right) < 20000:
+            serial = right
+    if serial.isdigit() and 1000 < int(serial) < 65536:
+        serial = f"127.0.0.1:{serial}"
+    if "模拟" in serial:
+        m = re.search(r"(127\.\d+\.\d+\.\d+:\d+)", serial)
+        if m:
+            serial = m.group(1)
+    serial = serial.replace("12127.0.0.1", "127.0.0.1")
+    return serial.replace("auto127.0.0.1", "127.0.0.1").replace("autoemulator", "emulator")
+
+
+def serial_pair(serial: str) -> set[str]:
+    """同 module/device/method/utils.py 的 get_serial_pair：127.0.0.1:5555+X 与 emulator-5554+X 是同一台设备。"""
+    for prefix, offset in (("127.0.0.1:", 0), ("emulator-", 1)):
+        rest = serial.removeprefix(prefix)
+        if rest != serial and rest.isdigit() and 0 <= int(rest) + offset - 5555 <= 64:
+            port = int(rest) + offset
+            return {f"127.0.0.1:{port}", f"emulator-{port - 1}"}
+    return {serial}
+
+
+def bluestacks_hyperv_serial(selector: str) -> str | None:
+    """只读注册表 / bluestacks.conf 找蓝叠 Hyper-V 的动态 ADB 端口（规则同 connection_attr.py）。
+
+    找不到或读不了返回 None；不连 adb、不写任何东西。
+    """
+    try:
+        import winreg
+        if selector.startswith("bluestacks4-hyperv"):
+            folder = "Android" if selector == "bluestacks4-hyperv" else f"Android_{selector[19:]}"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                rf"SOFTWARE\BlueStacks_bgp64_hyperv\Guests\{folder}\Config") as key:
+                port = str(winreg.QueryValueEx(key, "BstAdbPort")[0])
+        else:
+            suffix = "" if selector == "bluestacks5-hyperv" else "_" + re.escape(selector[19:])
+            directory = None
+            for name in (r"SOFTWARE\BlueStacks_nxt", r"SOFTWARE\BlueStacks_nxt_cn"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, name) as key:
+                        directory = winreg.QueryValueEx(key, "UserDefinedDir")[0]
+                    break
+                except OSError:
+                    continue
+            if directory is None:
+                return None
+            content = (Path(directory) / "bluestacks.conf").read_text(encoding="utf-8")
+            m = re.search(rf'bst\.instance\.(?:Nougat64|Pie64|Rvc64){suffix}\.status\.adb_port="(\d+)"', content)
+            if m is None:
+                return None
+            port = m.group(1)
+    except (ImportError, OSError, ValueError):
+        return None
+    return f"127.0.0.1:{port}" if port.isdigit() else None
+
+
+def adb_serial(serial: str) -> str | None:
+    """把实例配置的 Serial 换成 adb devices 里会出现的真实 serial；换不出来返回 None（回退探针结果）。
+
+    蓝叠 Hyper-V、WSA 填的是选择器而不是 serial，运行时才解析成 127.0.0.1:<port>（PX-2385 QA-003）。
+    """
+    serial = revise_serial(serial)
+    if "bluestacks4-hyperv" in serial or "bluestacks5-hyperv" in serial:
+        return bluestacks_hyperv_serial(serial)
+    if serial.startswith("wsa"):
+        return "127.0.0.1:58526"
+    if not serial or serial.lower() == "auto" or serial == "azurpilot_android" or "://" in serial:
+        return None
+    return serial
+
+
 def emulator_online(summary: dict[str, Any], serial: str | None) -> bool:
     """实例对应的模拟器是否在线。
 
     探针默认 serial=auto，只要有任意一台设备在线就报 online；同机还开着别的模拟器
-    （如明日方舟）时会掩盖本实例模拟器掉线。配置了明确串口时改为在 devices_found 里精确核对。
+    （如明日方舟）时会掩盖本实例模拟器掉线。配置了串口时先换成真实 adb serial，
+    再在 devices_found 里核对（含 127.0.0.1:5555 / emulator-5554 这类配对）；换不出来沿用探针结果。
     """
     emu = summary.get("emulator") or {}
     devices = emu.get("devices_found")
-    if serial is None or not isinstance(devices, list):
+    resolved = adb_serial(serial) if serial else None
+    if resolved is None or not isinstance(devices, list):
         return bool(emu.get("online", True))
-    return any(isinstance(d, dict) and d.get("serial") == serial and d.get("state") == "device"
+    names = serial_pair(resolved)
+    return any(isinstance(d, dict) and d.get("serial") in names and d.get("state") == "device"
                for d in devices)
 
 
@@ -497,6 +578,26 @@ def unobserved_keys(summary: dict[str, Any], serial: str | None, records: dict[s
     return frozenset(keys)
 
 
+def stall_core(key: str) -> frozenset[str]:
+    """alas:stalled:* 去掉心跳衍生原因后剩下的任务类原因。"""
+    if not key.startswith("alas:stalled:"):
+        return frozenset()
+    return frozenset(key.removeprefix("alas:stalled:").split(",")) - WEBUI_DERIVED_REASONS
+
+
+def offline_stall_key(key: str, records: dict[str, Any]) -> str:
+    """WebUI 离线时，任务类原因相同、只差心跳原因的已有记录算同一件事，沿用它的 key。
+
+    心跳在离线期间会自然从新鲜变成过期，不能因此让同一条 task_error 换指纹再建票（QA-001 / QA-002）。
+    纯心跳记录没有任务类原因，不会压住离线期间新出现的 task_error。
+    """
+    core = stall_core(key)
+    if not core:
+        return key
+    same = [r for r in records.values() if stall_core(r.get("key", "")) == core]
+    return max(same, key=lambda r: r.get("alerted_at", ""))["key"] if same else key
+
+
 def render(f: dict[str, Any]) -> str:
     acts = "\n".join(f"{i}. {a}" for i, a in enumerate(f["actions"], 1))
     instance = f"- ALAS 实例：{f['instance']}\n" if "instance" in f else ""
@@ -562,18 +663,21 @@ def main(argv: list[str] | None = None) -> int:
         else:
             summary = run_probe(local_offset(), args.instance)
         serial = instance_serial(ALAS_ROOT, args.instance)
+        state = load_state(state_path)
+        prepare_state(state, args.legacy_state_instance)
+        instance_state = state["instances"].setdefault(args.instance, {})
+        webui_ok = (summary.get("webui") or {}).get("available", True)
         instance_alerts = []
         host_alerts = maa_findings(maa_log, now)
         for alert in alas_findings(summary, lines, now, serial):
             if alert["key"] in HOST_ALERTS:
                 host_alerts.append(alert)
             else:
+                if not webui_ok:
+                    alert["key"] = offline_stall_key(alert["key"], instance_state.get("open", {}))
                 alert["instance"] = args.instance
                 alert["fingerprint"] = instance_fingerprint(args.instance, alert["key"])
                 instance_alerts.append(alert)
-        state = load_state(state_path)
-        prepare_state(state, args.legacy_state_instance)
-        instance_state = state["instances"].setdefault(args.instance, {})
         unobserved = unobserved_keys(summary, serial, instance_state.get("open", {}), instance_alerts)
         save = not args.dry_run
         if save:

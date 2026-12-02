@@ -438,6 +438,125 @@ class PatrolTest(unittest.TestCase):
             posted, _ = self._run_main(root, [ark], [str(NOW)], instance="farm")
             self.assertEqual(posted, [], "没有实例配置时沿用探针结果")
 
+    # ------------------------------------------------------------ PX-2385 QA-002 / QA-003
+    def test_webui_down_task_error_gaining_heartbeat_is_not_refiled(self):
+        # QA-002：离线第一轮只有 task_error，下一轮心跳自然过期，不能换成组合 key 再建票
+        down = {"state": "stalled", "webui": {"available": False}, "emulator": {"online": True}}
+        task = {**down, "stalled_reasons": ["webui_unavailable", "task_error"]}
+        task_hb = {**down, "stalled_reasons": ["webui_unavailable", "task_error", "heartbeat_expired"]}
+        back = {"state": "stalled", "webui": {"available": True}, "emulator": {"online": True},
+                "stalled_reasons": ["task_error"]}
+        times = [f"2026-11-29 {h}:15:00" for h in range(18, 23)]
+        with TemporaryDirectory() as directory:
+            posted, data = self._run_main(Path(directory), [task, task_hb, task_hb, back, back], times)
+        self.assertEqual(posted, ["alas:stalled:task_error", "alas:webui_down"])
+        self.assertEqual([r["key"] for r in data["instances"]["alas"]["open"].values()], ["alas:stalled:task_error"])
+
+    def test_webui_down_mixed_record_covers_task_error_only_round(self):
+        # QA-001 不回退：已报 heartbeat_expired,task_error，离线后本轮只剩 task_error 也不重发
+        key = "alas:stalled:heartbeat_expired,task_error"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "state.json").write_text(json.dumps({"open": {}, "instances": {"alas": {"open": {
+                patrol.instance_fingerprint("alas", key): {
+                    "key": key, "first_seen": "2026-11-29T17:15:00", "last_seen": "2026-11-29T17:15:00",
+                    "alerted_at": "2026-11-29T17:15:00", "clean_runs": 0}}}}}), encoding="utf-8")
+            only_task = {"state": "stalled", "webui": {"available": False},
+                         "stalled_reasons": ["webui_unavailable", "task_error"]}
+            posted, data = self._run_main(root, [only_task] * 2, ["2026-11-29 18:15:00", "2026-11-29 19:15:00"])
+        self.assertEqual(posted, ["alas:webui_down"])
+        self.assertEqual([r["key"] for r in data["instances"]["alas"]["open"].values()], [key])
+
+    def test_offline_stall_key_only_merges_same_task_reasons(self):
+        records = {"a": {"key": "alas:stalled:heartbeat_expired", "alerted_at": "2026-11-29T18:00:00"},
+                   "b": {"key": "alas:stalled:heartbeat_absent", "alerted_at": "2026-11-29T18:00:00"}}
+        for key in ("alas:stalled:task_error", "alas:stalled:heartbeat_expired,task_error"):
+            with self.subTest(key=key):
+                self.assertEqual(patrol.offline_stall_key(key, records), key, "纯心跳记录不能压住新 task_error")
+        self.assertEqual(patrol.offline_stall_key("alas:stalled:heartbeat_expired", records),
+                         "alas:stalled:heartbeat_expired", "没有任务类原因时不合并")
+        self.assertEqual(patrol.offline_stall_key("alas:stuck:0123456789abcdef", records), "alas:stuck:0123456789abcdef")
+
+    def test_webui_up_does_not_merge_heartbeat_change(self):
+        up = {"state": "stalled", "webui": {"available": True}, "emulator": {"online": True}}
+        times = ["2026-11-29 18:15:00", "2026-11-29 19:15:00"]
+        with TemporaryDirectory() as directory:
+            posted, _ = self._run_main(Path(directory), [
+                {**up, "stalled_reasons": ["task_error"]},
+                {**up, "stalled_reasons": ["task_error", "heartbeat_expired"]}], times)
+        self.assertEqual(posted, ["alas:stalled:task_error", "alas:stalled:heartbeat_expired,task_error"],
+                         "WebUI 在线时心跳变化按事实告警")
+
+    def _emu(self, *serials: str) -> dict:
+        return {"state": "healthy", "webui": {"available": True}, "stalled_reasons": [], "emulator": {
+            "online": bool(serials), "serial": serials[0] if serials else "auto",
+            "devices_found": [{"serial": s, "state": "device"} for s in serials]}}
+
+    def test_selector_resolves_to_real_adb_serial(self):
+        keys = lambda summary, serial: [f["key"] for f in patrol.alas_findings(summary, [], NOW, serial)]
+        for selector in ("bluestacks5-hyperv", "bluestacks4-hyperv-2"):
+            with self.subTest(selector=selector), \
+                 patch.object(patrol, "bluestacks_hyperv_serial", return_value="127.0.0.1:5565") as resolve:
+                self.assertEqual(keys(self._emu("127.0.0.1:5565"), selector), [])
+                self.assertEqual(keys(self._emu("127.0.0.1:16480"), selector), ["alas:emulator_offline"])
+                resolve.assert_called_with(selector)
+        self.assertEqual(keys(self._emu("127.0.0.1:58526"), "wsa-0"), [])
+        self.assertEqual(keys(self._emu("127.0.0.1:16480"), "wsa-0"), ["alas:emulator_offline"])
+        # 解析失败：回退探针自己的 online，不拿原始选择器字符串比对
+        with patch.object(patrol, "bluestacks_hyperv_serial", return_value=None):
+            self.assertEqual(keys(self._emu("127.0.0.1:5565"), "bluestacks5-hyperv"), [])
+            self.assertEqual(keys(self._emu(), "bluestacks5-hyperv"), ["alas:emulator_offline"])
+
+    def test_explicit_serial_pairs_and_fallbacks(self):
+        keys = lambda summary, serial: [f["key"] for f in patrol.alas_findings(summary, [], NOW, serial)]
+        self.assertEqual(keys(self._emu("127.0.0.1:16480"), "127.0.0.1:16448"), ["alas:emulator_offline"])
+        self.assertEqual(keys(self._emu("127.0.0.1:16480", "127.0.0.1:16448"), "127.0.0.1:16448"), [])
+        for config, device in (("emulator-5554", "127.0.0.1:5555"), ("127.0.0.1:5555", "emulator-5554"),
+                               ("127.0.0.1:5619", "emulator-5618"), ("16448", "127.0.0.1:16448"),
+                               ("127.0.0.1：16448", "127.0.0.1:16448")):
+            with self.subTest(config=config):
+                self.assertEqual(keys(self._emu(device), config), [])
+        self.assertEqual(keys(self._emu("emulator-5620"), "127.0.0.1:5621"), ["alas:emulator_offline"],
+                         "超出配对范围不按同一台算")
+        for config in ("auto", "azurpilot_android", "http://127.0.0.1:7912"):
+            with self.subTest(config=config):
+                self.assertEqual(keys(self._emu("127.0.0.1:16480"), config), [], "非 adb serial 回退探针结果")
+        self.assertEqual(keys({"webui": {"available": True}, "emulator": {"online": True}}, "127.0.0.1:16448"), [])
+
+    def test_bluestacks_hyperv_serial_reads_registry_and_conf_read_only(self):
+        import sys
+        import types
+        with TemporaryDirectory() as directory:
+            (Path(directory) / "bluestacks.conf").write_text(
+                'bst.instance.Pie64.status.adb_port="5565"\nbst.instance.Rvc64_1.status.adb_port="5575"\n',
+                encoding="utf-8")
+            values = {r"SOFTWARE\BlueStacks_nxt_cn": {"UserDefinedDir": directory},
+                      r"SOFTWARE\BlueStacks_bgp64_hyperv\Guests\Android_2\Config": {"BstAdbPort": 5585}}
+
+            class Key:
+                def __init__(self, _root, name):
+                    if name not in values:
+                        raise FileNotFoundError(name)
+                    self.name = name
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_):
+                    return False
+
+            fake = types.SimpleNamespace(HKEY_LOCAL_MACHINE=0, OpenKey=Key,
+                                         QueryValueEx=lambda key, name: (values[key.name][name], 1))
+            with patch.dict(sys.modules, {"winreg": fake}):
+                cases = {"bluestacks5-hyperv": "127.0.0.1:5565", "bluestacks5-hyperv-1": "127.0.0.1:5575",
+                         "bluestacks5-hyperv-9": None, "bluestacks4-hyperv-2": "127.0.0.1:5585",
+                         "bluestacks4-hyperv": None}
+                for selector, expected in cases.items():
+                    with self.subTest(selector=selector):
+                        self.assertEqual(patrol.bluestacks_hyperv_serial(selector), expected)
+            with patch.dict(sys.modules, {"winreg": None}):
+                self.assertIsNone(patrol.bluestacks_hyperv_serial("bluestacks5-hyperv"), "非 Windows 环境回退")
+
 
 if __name__ == "__main__":
     unittest.main()
