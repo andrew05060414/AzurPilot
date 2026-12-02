@@ -558,5 +558,120 @@ class PatrolTest(unittest.TestCase):
                 self.assertIsNone(patrol.bluestacks_hyperv_serial("bluestacks5-hyperv"), "非 Windows 环境回退")
 
 
+    # ---------------------------------------------------------------- PX-2387
+    def _maa_err_keys(self, asst: str, gui: str | None = None, running: bool = True,
+                      now: datetime = NOW) -> list[str]:
+        with TemporaryDirectory() as directory:
+            maa_log = Path(directory) / "asst.log"
+            maa_log.write_text(asst, encoding="utf-8")
+            if gui is not None:
+                (Path(directory) / "gui.log").write_text(gui, encoding="utf-8")
+            with patch.object(patrol, "maa_process_running", return_value=running):
+                findings = patrol.maa_findings(maa_log, now)
+        return [f["key"] for f in findings if f["key"].startswith("maa:err:")]
+
+    def test_known_benign_maa_errors_are_filtered(self):
+        benign = [
+            "Unknown task: FightSeries-OldMethodFlag",
+            "Task FightSeries-OldMethodFlag not found",
+            "asst::BattleFormationTask::set_specific_support_unit | Current support unit usage is not "
+            "SupportUnitUsage::Specific",
+            "asst::MedicineCounterTaskPlugin::init_count medicine reduce icon analyze failed",
+        ]
+        asst = "".join(f"[2026-11-23 20:10:01.581][ERR][Px22880][Tx17964] {msg}\n" for msg in benign)
+        self.assertEqual(self._maa_err_keys(asst), [])
+        # 白名单是整行精确匹配：带上别的内容就不算已知噪音
+        self.assertEqual(len(self._maa_err_keys(
+            "[2026-11-23 20:10:01.581][ERR][Px1][Tx1] Unknown task: FightSeries-OldMethodFlag-Extra\n")), 1)
+
+    def test_real_maa_errors_still_alert(self):
+        real = [
+            "read timeout",
+            "connect failed",
+            "Failed to write to minitouch, try restart minitouch and re-write",
+            "Failed to write to IOHandlerWin32, err 232",
+            "Sub error and not ignored Recruit-Entry",
+            "asst::DepotRecognitionTask::analyze_basic_items failed to match DepotAllTab",
+        ]
+        asst = "".join(f"[2026-11-23 20:10:0{i}.000][ERR][Px1][Tx1] {msg}\n" for i, msg in enumerate(real))
+        # 夹一条已知噪音：只滤噪音，真实故障一条不少
+        asst += "[2026-11-23 20:10:09.000][ERR][Px1][Tx1] Task FightSeries-OldMethodFlag not found\n"
+        self.assertEqual(len(self._maa_err_keys(asst)), len(real))
+
+    def test_disconnect_errors_right_before_normal_exit_are_ignored(self):
+        # PX-2396：先关模拟器、10 秒后正常关掉 MAA，退出前的断连 [ERR] 不再建票
+        asst = ("[2026-11-23 20:10:24.100][ERR][Px1][Tx1] Failed to write to IOHandlerWin32, err 232\n"
+                "[2026-11-23 20:10:31.000][ERR][Px1][Tx1] minitoucher is not initialized\n"
+                "[2026-11-23 20:10:35.000][ERR][Px1][Tx1] read timeout\n")
+        exited = ("[2026-11-23 20:10:35.792][INF][Bootstrapper]           <2> Shutdown called by `OnClose`\n"
+                  "[2026-11-23 20:10:36.423][INF][Bootstrapper]           <2> MaaAssistantArknights GUI exited\n")
+        self.assertEqual(self._maa_err_keys(asst, exited, running=False), [])
+        # 退出前很久的报错仍要告警
+        early = "[2026-11-23 20:05:00.000][ERR][Px1][Tx1] connect failed\n"
+        self.assertEqual(len(self._maa_err_keys(early + asst, exited, running=False)), 1)
+        # 进程还在跑：照常告警
+        self.assertEqual(len(self._maa_err_keys(asst, exited, running=True)), 3)
+        restarted = exited + ("[2026-11-23 20:12:00.000][INF][Bootstrapper]           <2> "
+                              "MaaAssistantArknights GUI started\n")
+        self.assertEqual(len(self._maa_err_keys(asst, restarted, running=False)), 3, "之后重开又崩溃")
+        # 没有正常退出记录（崩溃）或 gui.log 缺失：照常告警
+        crashed = "[2026-11-23 20:10:20.000][INF][RunningState]           <2> Idle: true to false\n"
+        self.assertEqual(len(self._maa_err_keys(asst, crashed, running=False)), 3)
+        self.assertEqual(len(self._maa_err_keys(asst, None, running=False)), 3)
+
+    def test_maa_err_cooldown_survives_clean_rounds(self):
+        # PX-2492 / PX-2499：同一指纹 6 小时后又建票，因为两轮干净巡检就清了记录、丢了 24 小时冷却
+        f = patrol.finding("maa:err:c8ce5f1d2ad53773", "WARNING", "t", "d", ["a"])
+        state = {"open": {}}
+        self.assertEqual(len(patrol.decide([f], state, NOW)), 1)
+        for hour in (21, 22, 23):
+            patrol.decide([], state, datetime(2026, 11, 23, hour, 15))
+        self.assertIn(f["fingerprint"], state["open"])
+        self.assertEqual(patrol.decide([f], state, datetime(2026, 11, 24, 2, 15)), [])
+        patrol.decide([], state, datetime(2026, 11, 24, 21, 0))
+        patrol.decide([], state, datetime(2026, 11, 24, 21, 30))
+        self.assertEqual(state["open"], {}, "冷却过后照常恢复")
+        self.assertEqual(len(patrol.decide([f], state, datetime(2026, 11, 24, 22, 0))), 1)
+
+    def test_post_failure_keeps_sanitized_stderr_summary(self):
+        stderr = ("Error: Active duplicate issue exists: PX-2493 [AzurPilot] MAA 日志报错\n"
+                  "token=test-only-secret " + "x" * 600)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = patrol.subprocess.CompletedProcess([], 1, stdout=None, stderr=stderr)
+            with patch.object(patrol.subprocess, "run", return_value=result) as run, \
+                 patch.object(patrol, "LOG_PATH", root / "patrol.log"):
+                f = patrol.finding("maa:err:x", "WARNING", "t", "d", ["a"])
+                with self.assertRaises(patrol.PatrolCommandError) as ctx:
+                    patrol.post(f, False, root)
+                self.assertEqual(run.call_args.kwargs["stderr"], patrol.subprocess.PIPE)
+                self.assertEqual(run.call_args.kwargs["timeout"], 60)
+                message = str(ctx.exception)
+                self.assertIn("exit 1: Error: Active duplicate issue exists: PX-2493", message)
+                self.assertNotIn("test-only-secret", message)
+                self.assertNotIn("\n", message)
+                self.assertLessEqual(len(message), len("multica issue create exit 1: ") + 300)
+                fixture = root / "fixture.json"
+                fixture.write_text(json.dumps({"alas_summary": {"stalled_reasons": ["ssh_unreachable"]}}),
+                                   encoding="utf-8")
+                args = ["--fixture", str(fixture), "--state", str(root / "state.json"), "--alas-log",
+                        str(root / "alas.txt"), "--maa-log", str(root / "asst.log"), "--now", str(NOW)]
+                self.assertEqual(patrol.main(args), 1)
+                logged = (root / "patrol.log").read_text(encoding="utf-8")
+                self.assertIn("ERROR multica issue create exit 1: Error: Active duplicate issue exists", logged)
+                self.assertNotIn("test-only-secret", logged)
+
+    def test_maa_process_running_reads_gbk_tasklist_bytes(self):
+        not_running = "信息: 没有运行的任务匹配指定标准。\r\n".encode("gbk")
+        running = "\r\nMAA.exe                      22880 Console                    1    312,456 K\r\n".encode("gbk")
+        for stdout, expected in ((not_running, False), (running, True)):
+            result = patrol.subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b"")
+            with self.subTest(expected=expected), \
+                 patch.object(patrol.subprocess, "run", return_value=result) as run:
+                self.assertIs(patrol.maa_process_running(), expected)
+                self.assertNotIn("text", run.call_args.kwargs)
+                self.assertNotIn("encoding", run.call_args.kwargs)
+
+
 if __name__ == "__main__":
     unittest.main()
