@@ -57,6 +57,9 @@ SCROLL_ERROR = "GameStuckError: Scroll drag page error."
 STALLED_REASONS = {
     "task_error", "heartbeat_expired", "heartbeat_absent",
 }
+# WebUI 不可用说明 ALAS / Launcher 没在跑：心跳必然停在旧日志、模拟器也多半没人拉起，
+# 这些都是 alas:webui_down 的衍生现象，不再单独建票（PX-2385）。
+WEBUI_DERIVED_REASONS = {"heartbeat_expired", "heartbeat_absent"}
 HOST_ALERTS = {"alas:webui_down", "alas:ssh_unreachable"}
 WAKE_STARTED = "[AzurPilot] 长时间等待后启动模拟器"
 WARMUP_DONE = "[预热] 提前启动完成"
@@ -177,34 +180,150 @@ def stuck_findings(log_lines: list[str], now: datetime) -> list[dict[str, Any]]:
     return out
 
 
-def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime) -> list[dict[str, Any]]:
+def instance_serial(root: Path, instance: str) -> str | None:
+    """只读取实例配置里的 Alas.Emulator.Serial；读不到、为空或为 auto 时返回 None。"""
+    try:
+        config = json.loads((root / "config" / f"{instance}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    emulator = (config.get("Alas") or {}).get("Emulator") if isinstance(config, dict) else None
+    serial = emulator.get("Serial") if isinstance(emulator, dict) else None
+    if not isinstance(serial, str) or serial.strip().lower() in {"", "auto"}:
+        return None
+    return serial.strip()
+
+
+def revise_serial(serial: str) -> str:
+    """与 module/device/connection_attr.py 的 revise_serial 同规则：修正手填串口的常见笔误。"""
+    serial = serial.strip().replace(" ", "")
+    serial = serial.replace("。", ".").replace("，", ".").replace(",", ".").replace("：", ":")
+    serial = serial.replace("127.0.0.1.", "127.0.0.1:")
+    if "." in serial:
+        left, _, right = serial.partition(".")
+        if left.isdigit() and right.isdigit() and 5500 < int(left) < 6000 and 16300 < int(right) < 20000:
+            serial = right
+    if serial.isdigit() and 1000 < int(serial) < 65536:
+        serial = f"127.0.0.1:{serial}"
+    if "模拟" in serial:
+        m = re.search(r"(127\.\d+\.\d+\.\d+:\d+)", serial)
+        if m:
+            serial = m.group(1)
+    serial = serial.replace("12127.0.0.1", "127.0.0.1")
+    return serial.replace("auto127.0.0.1", "127.0.0.1").replace("autoemulator", "emulator")
+
+
+def serial_pair(serial: str) -> set[str]:
+    """同 module/device/method/utils.py 的 get_serial_pair：127.0.0.1:5555+X 与 emulator-5554+X 是同一台设备。"""
+    for prefix, offset in (("127.0.0.1:", 0), ("emulator-", 1)):
+        rest = serial.removeprefix(prefix)
+        if rest != serial and rest.isdigit() and 0 <= int(rest) + offset - 5555 <= 64:
+            port = int(rest) + offset
+            return {f"127.0.0.1:{port}", f"emulator-{port - 1}"}
+    return {serial}
+
+
+def bluestacks_hyperv_serial(selector: str) -> str | None:
+    """只读注册表 / bluestacks.conf 找蓝叠 Hyper-V 的动态 ADB 端口（规则同 connection_attr.py）。
+
+    找不到或读不了返回 None；不连 adb、不写任何东西。
+    """
+    try:
+        import winreg
+        if selector.startswith("bluestacks4-hyperv"):
+            folder = "Android" if selector == "bluestacks4-hyperv" else f"Android_{selector[19:]}"
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                rf"SOFTWARE\BlueStacks_bgp64_hyperv\Guests\{folder}\Config") as key:
+                port = str(winreg.QueryValueEx(key, "BstAdbPort")[0])
+        else:
+            suffix = "" if selector == "bluestacks5-hyperv" else "_" + re.escape(selector[19:])
+            directory = None
+            for name in (r"SOFTWARE\BlueStacks_nxt", r"SOFTWARE\BlueStacks_nxt_cn"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, name) as key:
+                        directory = winreg.QueryValueEx(key, "UserDefinedDir")[0]
+                    break
+                except OSError:
+                    continue
+            if directory is None:
+                return None
+            content = (Path(directory) / "bluestacks.conf").read_text(encoding="utf-8")
+            m = re.search(rf'bst\.instance\.(?:Nougat64|Pie64|Rvc64){suffix}\.status\.adb_port="(\d+)"', content)
+            if m is None:
+                return None
+            port = m.group(1)
+    except (ImportError, OSError, ValueError):
+        return None
+    return f"127.0.0.1:{port}" if port.isdigit() else None
+
+
+def adb_serial(serial: str) -> str | None:
+    """把实例配置的 Serial 换成 adb devices 里会出现的真实 serial；换不出来返回 None（回退探针结果）。
+
+    蓝叠 Hyper-V、WSA 填的是选择器而不是 serial，运行时才解析成 127.0.0.1:<port>（PX-2385 QA-003）。
+    """
+    serial = revise_serial(serial)
+    if "bluestacks4-hyperv" in serial or "bluestacks5-hyperv" in serial:
+        return bluestacks_hyperv_serial(serial)
+    if serial.startswith("wsa"):
+        return "127.0.0.1:58526"
+    if not serial or serial.lower() == "auto" or serial == "azurpilot_android" or "://" in serial:
+        return None
+    return serial
+
+
+def emulator_online(summary: dict[str, Any], serial: str | None) -> bool:
+    """实例对应的模拟器是否在线。
+
+    探针默认 serial=auto，只要有任意一台设备在线就报 online；同机还开着别的模拟器
+    （如明日方舟）时会掩盖本实例模拟器掉线。配置了串口时先换成真实 adb serial，
+    再在 devices_found 里核对（含 127.0.0.1:5555 / emulator-5554 这类配对）；换不出来沿用探针结果。
+    """
+    emu = summary.get("emulator") or {}
+    devices = emu.get("devices_found")
+    resolved = adb_serial(serial) if serial else None
+    if resolved is None or not isinstance(devices, list):
+        return bool(emu.get("online", True))
+    names = serial_pair(resolved)
+    return any(isinstance(d, dict) and d.get("serial") in names and d.get("state") == "device"
+               for d in devices)
+
+
+def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
+                  serial: str | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     state = summary.get("state")
     reasons = sorted({reason for reason in (summary.get("stalled_reasons") or [])
                       if isinstance(reason, str) and reason in STALLED_REASONS})
     webui_ok = (summary.get("webui") or {}).get("available", True)
-    emu_ok = (summary.get("emulator") or {}).get("online", True)
+    emu_ok = emulator_online(summary, serial)
     target, emulator_closed = scheduler_wait(lines)
     expected_offline = emulator_closed and target is not None and target > now
 
+    if "heartbeat_expired" in reasons and scheduler_is_sleeping(lines, now):
+        log("ALAS 心跳过期，但调度器在合法等待，不告警")
+        reasons.remove("heartbeat_expired")
+    # WebUI 离线只隐藏衍生原因，不能让同一个故障换指纹绕过冷却。
+    stalled_key = "alas:stalled:" + ",".join(reasons)
     if not webui_ok:
         out.append(finding("alas:webui_down", "WARNING", "[AzurPilot] ALAS WebUI 健康探针失败",
                            "WebUI /healthz 不可用，详细信息见本地探针输出。",
                            ["确认 alas-launcher 进程是否还在；只读检查，不要重启。"]))
-    if not emu_ok and not expected_offline:
-        out.append(finding("alas:emulator_offline", "WARNING", "[AzurPilot] 模拟器 ADB 不在线",
-                           "adb 未检测到在线设备，详细信息见本地探针输出。",
+        derived = [reason for reason in reasons if reason in WEBUI_DERIVED_REASONS]
+        if derived or not emu_ok:
+            log("ALAS WebUI 不可用，不再单独告警衍生现象：" + ",".join(derived + ([] if emu_ok else ["emulator_offline"])))
+        reasons = [reason for reason in reasons if reason not in WEBUI_DERIVED_REASONS]
+    if not emu_ok and not expected_offline and webui_ok:
+        detail = (f"实例配置的模拟器 {serial} 不在 adb 在线设备里，详细信息见本地探针输出。" if serial
+                  else "adb 未检测到在线设备，详细信息见本地探针输出。")
+        out.append(finding("alas:emulator_offline", "WARNING", "[AzurPilot] 模拟器 ADB 不在线", detail,
                            ["确认 MuMu 是否被手动关闭或崩溃；需要 Andrew 在场时再处理。"]))
     if "ssh_unreachable" in (summary.get("stalled_reasons") or []):
         out.append(finding("alas:ssh_unreachable", "WARNING", "[AzurPilot] ALAS SSH 端口无法连接",
                            "SSH 端口连接失败，详细信息见本地探针输出。",
                            ["检查 SSH 服务状态和网络；不要自动重启服务。"]))
-    if "heartbeat_expired" in reasons and scheduler_is_sleeping(lines, now):
-        log("ALAS 心跳过期，但调度器在合法等待，不告警")
-        reasons.remove("heartbeat_expired")
     if state in ("stalled", "degraded") and reasons:
         out.append(finding(
-            "alas:stalled:" + ",".join(reasons), "WARNING",
+            stalled_key, "WARNING",
             "[AzurPilot] ALAS 实例运行受阻：" + ",".join(reasons),
             f"state={state}，原因={','.join(reasons)}。详细信息见本地探针输出。",
             ["在 WebUI 和日志里对照状态；若调度器死锁，需 Andrew 手动退出并重开 Launcher。"]))
@@ -440,6 +559,45 @@ def decide(findings: list[dict[str, Any]], state: dict[str, Any], now: datetime,
     return to_post
 
 
+def unobserved_keys(summary: dict[str, Any], serial: str | None, records: dict[str, Any],
+                    alerts: list[dict[str, Any]]) -> frozenset[str]:
+    """本轮看不到真实状态的实例级告警 key：这些记录不计恢复，免得清掉后对同一件事重发。
+
+    - 模拟器不在线却没报 emulator_offline：合法关模拟器等待中，或 WebUI 离线时被抑制。
+    - WebUI 离线：带心跳原因的 alas:stalled:* 记录（含 heartbeat_expired,task_error 这类组合 key）冻结，
+      等 WebUI 恢复后再按真实心跳决定是恢复还是继续冷却。
+    """
+    keys = set()
+    if not emulator_online(summary, serial) and all(a["key"] != "alas:emulator_offline" for a in alerts):
+        keys.add("alas:emulator_offline")
+    if not (summary.get("webui") or {}).get("available", True):
+        for record in records.values():
+            key = record.get("key", "")
+            if key.startswith("alas:stalled:") and WEBUI_DERIVED_REASONS & set(key.split(":", 2)[2].split(",")):
+                keys.add(key)
+    return frozenset(keys)
+
+
+def stall_core(key: str) -> frozenset[str]:
+    """alas:stalled:* 去掉心跳衍生原因后剩下的任务类原因。"""
+    if not key.startswith("alas:stalled:"):
+        return frozenset()
+    return frozenset(key.removeprefix("alas:stalled:").split(",")) - WEBUI_DERIVED_REASONS
+
+
+def offline_stall_key(key: str, records: dict[str, Any]) -> str:
+    """WebUI 离线时，任务类原因相同、只差心跳原因的已有记录算同一件事，沿用它的 key。
+
+    心跳在离线期间会自然从新鲜变成过期，不能因此让同一条 task_error 换指纹再建票（QA-001 / QA-002）。
+    纯心跳记录没有任务类原因，不会压住离线期间新出现的 task_error。
+    """
+    core = stall_core(key)
+    if not core:
+        return key
+    same = [r for r in records.values() if stall_core(r.get("key", "")) == core]
+    return max(same, key=lambda r: r.get("alerted_at", ""))["key"] if same else key
+
+
 def render(f: dict[str, Any]) -> str:
     acts = "\n".join(f"{i}. {a}" for i, a in enumerate(f["actions"], 1))
     instance = f"- ALAS 实例：{f['instance']}\n" if "instance" in f else ""
@@ -504,20 +662,23 @@ def main(argv: list[str] | None = None) -> int:
             summary = json.loads(args.fixture.read_text(encoding="utf-8"))["alas_summary"]
         else:
             summary = run_probe(local_offset(), args.instance)
-        instance_alerts = []
-        host_alerts = maa_findings(maa_log, now)
-        for alert in alas_findings(summary, lines, now):
-            if alert["key"] in HOST_ALERTS:
-                host_alerts.append(alert)
-            else:
-                alert["instance"] = args.instance
-                alert["fingerprint"] = instance_fingerprint(args.instance, alert["key"])
-                instance_alerts.append(alert)
-        expected_offline = ((summary.get("emulator") or {}).get("online") is False
-                            and not any(alert["key"] == "alas:emulator_offline" for alert in instance_alerts))
+        serial = instance_serial(ALAS_ROOT, args.instance)
         state = load_state(state_path)
         prepare_state(state, args.legacy_state_instance)
         instance_state = state["instances"].setdefault(args.instance, {})
+        webui_ok = (summary.get("webui") or {}).get("available", True)
+        instance_alerts = []
+        host_alerts = maa_findings(maa_log, now)
+        for alert in alas_findings(summary, lines, now, serial):
+            if alert["key"] in HOST_ALERTS:
+                host_alerts.append(alert)
+            else:
+                if not webui_ok:
+                    alert["key"] = offline_stall_key(alert["key"], instance_state.get("open", {}))
+                alert["instance"] = args.instance
+                alert["fingerprint"] = instance_fingerprint(args.instance, alert["key"])
+                instance_alerts.append(alert)
+        unobserved = unobserved_keys(summary, serial, instance_state.get("open", {}), instance_alerts)
         save = not args.dry_run
         if save:
             state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -525,7 +686,6 @@ def main(argv: list[str] | None = None) -> int:
             def deliver(alert: dict[str, Any]) -> None:
                 post(alert, args.dry_run, state_path.parent)
 
-            unobserved = frozenset({"alas:emulator_offline"}) if expected_offline else frozenset()
             posted = len(decide(instance_alerts, instance_state, now, deliver, unobserved))
             posted += len(decide(host_alerts, state, now, deliver))
         finally:
