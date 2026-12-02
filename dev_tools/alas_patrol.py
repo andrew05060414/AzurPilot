@@ -82,6 +82,12 @@ HOST_ALERTS = {"alas:webui_down", "alas:ssh_unreachable"}
 WAKE_STARTED = "[AzurPilot] 长时间等待后启动模拟器"
 WARMUP_DONE = "[预热] 提前启动完成"
 TASK_STARTED = "[AzurPilot] 调度器: 开始任务"
+# WebUI 手动停止后 module/runtime/scheduler_stop.py 写的收尾块（PX-2452）：调度器已干净退出，心跳停更是预期。
+MANUAL_STOP_MARKERS = ("手动停止收尾", "[WebUI-停止收尾]", "[停止后操作]")
+MANUAL_STOP_EMULATOR_CLOSED = ("[停止后操作] close_emulator", "[WebUI-停止收尾] 模拟器已关闭")
+# 停止收尾之后再出现这些，说明调度器又跑起来了，手动停止抑制立刻失效。
+SCHEDULER_ACTIVE_MARKERS = ("[AzurPilot] 启动调度器循环:", TASK_STARTED, "<<< 应用重启 >>>",
+                            WAKE_STARTED, WARMUP_DONE)
 
 
 class PatrolCommandError(RuntimeError):
@@ -156,6 +162,23 @@ def scheduler_wait(log_lines: list[str]) -> tuple[datetime | None, bool]:
 def scheduler_is_sleeping(log_lines: list[str], now: datetime) -> bool:
     target, _ = scheduler_wait(log_lines)
     return target is not None and target + timedelta(minutes=5) > now
+
+
+def manual_stop_state(log_lines: list[str]) -> tuple[bool, bool]:
+    """(是否处于 WebUI 手动停止, 停止收尾是否关了模拟器)。
+
+    倒序扫到最近一条调度生命周期事件为止：先碰到停止收尾块才算手动停止；
+    先碰到调度器启动 / 开始任务 / 等待 / 应用重启，说明停止之后又跑起来了，不算。
+    """
+    stopped = closed = False
+    for line in reversed(log_lines):
+        if any(marker in line for marker in SCHEDULER_ACTIVE_MARKERS) or WAIT_RE.search(line):
+            break
+        if any(marker in line for marker in MANUAL_STOP_EMULATOR_CLOSED):
+            closed = True
+        if any(marker in line for marker in MANUAL_STOP_MARKERS):
+            stopped = True
+    return stopped, stopped and closed
 
 
 def alas_log_lines(root: Path, instance: str, now: datetime, override: Path | None) -> list[str]:
@@ -315,11 +338,19 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
     webui_ok = (summary.get("webui") or {}).get("available", True)
     emu_ok = emulator_online(summary, serial)
     target, emulator_closed = scheduler_wait(lines)
-    expected_offline = emulator_closed and target is not None and target > now
+    manual_stop, stop_closed_emulator = manual_stop_state(lines)
+    # 手动停止后调度器不会再按计划拉起模拟器，等待期间关掉的模拟器也一直算预期关闭。
+    expected_offline = (emulator_closed and target is not None and (target > now or manual_stop)) \
+        or stop_closed_emulator
 
     if "heartbeat_expired" in reasons and scheduler_is_sleeping(lines, now):
         log("ALAS 心跳过期，但调度器在合法等待，不告警")
         reasons.remove("heartbeat_expired")
+    elif "heartbeat_expired" in reasons and manual_stop:
+        log("ALAS 已通过 WebUI 手动停止，不告警心跳过期")
+        reasons.remove("heartbeat_expired")
+    if manual_stop and stop_closed_emulator and not emu_ok:
+        log("ALAS 手动停止时已关闭模拟器，不告警模拟器掉线")
     # WebUI 离线只隐藏衍生原因，不能让同一个故障换指纹绕过冷却。
     stalled_key = "alas:stalled:" + ",".join(reasons)
     if not webui_ok:

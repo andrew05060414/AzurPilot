@@ -221,6 +221,99 @@ class PatrolTest(unittest.TestCase):
         self.assertEqual([f["key"] for f in patrol.alas_findings(summary, lines, datetime(2026, 11, 24, 1, 1))],
                          ["alas:emulator_offline", "alas:ssh_unreachable", "alas:stalled:heartbeat_expired"])
 
+    # ------------------------------------------------------------ PX-2452 WebUI 手动停止
+    PX2451_STOP = [
+        "2026-11-30 12:52:51.743 | INFO | [AzurPilot] 调度器: 开始任务 `OpsiCrossMonth`",
+        "2026-11-30 12:53:16.554 | INFO | [配置] 绑定任务 ['General', 'Alas', 'RunParams']      ",
+        "════════════════════════ 手动停止收尾 ════════════════════════",
+        "2026-11-30 12:53:16.556 | INFO | 手动停止收尾                                   ",
+        "2026-11-30 12:53:16.557 | INFO | [停止后操作] stay_there                        ",
+        "2026-11-30 12:53:16.558 | INFO | [WebUI-停止收尾] 保持当前游戏状态              ",
+        "═══════════════════════════════════════════════════════════════",
+    ]
+    STOP_NOW = datetime(2026, 11, 30, 13, 23, 1)
+    EXPIRED = {"state": "stalled", "stalled_reasons": ["heartbeat_expired"],
+               "webui": {"available": True}, "emulator": {"online": True}}
+
+    def test_px2451_manual_stop_does_not_report_heartbeat_expired(self):
+        self.assertEqual(patrol.manual_stop_state(self.PX2451_STOP), (True, False))
+        with patch.object(patrol, "log") as log:
+            self.assertEqual(patrol.alas_findings(self.EXPIRED, self.PX2451_STOP, self.STOP_NOW), [])
+        log.assert_any_call("ALAS 已通过 WebUI 手动停止，不告警心跳过期")
+
+    def test_manual_stop_keeps_host_and_real_stuck_alerts(self):
+        summary = {**self.EXPIRED, "stalled_reasons": ["heartbeat_expired", "task_error", "ssh_unreachable"]}
+        stuck = ["2026-11-30 13:20:00.000 | ERROR | [错误] 游戏状态无法推进",
+                 "异常：GameStuckError: Scroll drag page error."] * 3
+        with patch.object(patrol, "log"):
+            keys = [f["key"] for f in patrol.alas_findings(summary, stuck + self.PX2451_STOP, self.STOP_NOW)]
+        self.assertEqual(keys[:2], ["alas:ssh_unreachable", "alas:stalled:task_error"])
+        self.assertTrue(keys[2].startswith("alas:stuck:"))
+        down = {**self.EXPIRED, "webui": {"available": False}}
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(down, self.PX2451_STOP, self.STOP_NOW)],
+                             ["alas:webui_down"])
+
+    def test_manual_stop_with_close_emulator_reports_nothing(self):
+        for closing in (["2026-11-30 12:53:16.557 | INFO | [停止后操作] close_emulator"],
+                        ["2026-11-30 12:53:16.557 | INFO | [停止后操作] close_emulator",
+                         "2026-11-30 12:53:20.000 | INFO | [WebUI-停止收尾] 模拟器已关闭"],
+                        ["2026-11-30 12:53:20.000 | INFO | [WebUI-停止收尾] 模拟器已关闭"]):
+            with self.subTest(closing=closing):
+                lines = self.PX2451_STOP[:4] + closing
+                self.assertEqual(patrol.manual_stop_state(lines), (True, True))
+                summary = {**self.EXPIRED, "emulator": {"online": False}}
+                with patch.object(patrol, "log"):
+                    self.assertEqual(patrol.alas_findings(summary, lines, self.STOP_NOW), [])
+                self.assertEqual(patrol.unobserved_keys(summary, None, {}, []),
+                                 frozenset({"alas:emulator_offline"}))
+
+    def test_manual_stop_without_closing_still_reports_emulator_offline(self):
+        summary = {**self.EXPIRED, "emulator": {"online": False}}
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(summary, self.PX2451_STOP, self.STOP_NOW)],
+                             ["alas:emulator_offline"])
+
+    def test_manual_stop_during_wait_with_closed_emulator_stays_quiet_after_target(self):
+        lines = ["2026-11-30 12:00:00 | INFO | [AzurPilot] 等待直到 2026-11-30 13:00:00 执行任务 `Commission`",
+                 "2026-11-30 12:00:01 | INFO | [AzurPilot] 等待期间已关闭模拟器"] + self.PX2451_STOP[2:]
+        summary = {**self.EXPIRED, "emulator": {"online": False}}
+        with patch.object(patrol, "log"):
+            self.assertEqual(patrol.alas_findings(summary, lines, self.STOP_NOW), [])
+        self.assertEqual(patrol.manual_stop_state(lines[:2]), (False, False))
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(summary, lines[:2], self.STOP_NOW)],
+                             ["alas:emulator_offline", "alas:stalled:heartbeat_expired"])
+
+    def test_restart_after_manual_stop_reenables_heartbeat_alert(self):
+        for restart in ("2026-11-30 16:48:20.068 | INFO | [AzurPilot] 启动调度器循环: alas",
+                        "2026-11-30 16:48:30.000 | INFO | [AzurPilot] 调度器: 开始任务 `Commission`",
+                        "2026-11-30 16:48:30.000 | INFO | <<< 应用重启 >>>",
+                        "2026-11-30 16:48:30.000 | INFO | [AzurPilot] 等待直到 2026-11-30 16:50:00 执行任务 `Commission`"):
+            with self.subTest(restart=restart):
+                lines = self.PX2451_STOP + ["START", restart, "2026-11-30 16:49:00.000 | INFO | [服务器] cn"]
+                self.assertEqual(patrol.manual_stop_state(lines), (False, False))
+                self.assertEqual([f["key"] for f in patrol.alas_findings(
+                    self.EXPIRED, lines, datetime(2026, 11, 30, 17, 30))], ["alas:stalled:heartbeat_expired"])
+
+    def test_real_stall_without_stop_marker_still_alerts(self):
+        lines = self.PX2451_STOP[:2] + ["2026-11-30 12:53:17.000 | INFO | [设备-控制] 点击 (1249, 35) @ GOTO_MAIN"]
+        self.assertEqual(patrol.manual_stop_state(lines), (False, False))
+        self.assertEqual([f["key"] for f in patrol.alas_findings(self.EXPIRED, lines, self.STOP_NOW)],
+                         ["alas:stalled:heartbeat_expired"])
+
+    def test_main_px2451_replay_posts_nothing(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "log").mkdir()
+            (root / "log" / "2026-11-30_alas.txt").write_text("\n".join(self.PX2451_STOP) + "\n", encoding="utf-8")
+            posted, _ = self._run_main(root, [self.EXPIRED] * 2, ["2026-11-30 13:23:01", "2026-11-30 13:53:01"])
+            self.assertEqual(posted, [])
+            with (root / "log" / "2026-11-30_alas.txt").open("a", encoding="utf-8") as f:
+                f.write("2026-11-30 16:48:20.068 | INFO | [AzurPilot] 启动调度器循环: alas\n")
+            posted, _ = self._run_main(root, [self.EXPIRED], ["2026-11-30 17:30:00"])
+            self.assertEqual(posted, ["alas:stalled:heartbeat_expired"])
+
     def test_state_isolates_alas_instances_and_keeps_host_alerts_shared(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
