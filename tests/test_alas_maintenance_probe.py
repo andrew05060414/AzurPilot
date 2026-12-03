@@ -476,6 +476,48 @@ class MaintenanceLiveProbeTests(unittest.TestCase):
                 self.assertIn("ssh_port_unreachable", unreachable["detail"])
                 self.assertEqual(mock_connect.call_count, 2)
 
+    def test_probe_ssh_tunnel_matches_runtime_poor_yaml_mode_semantics(self):
+        # 运行时 deploy.utils.poor_yaml_read 不剥双引号、不剥行尾注释，
+        # 这两类写法在运行时都会回退 auto；探针必须一致跳过，否则仍会产生 SSH 假告警。
+        skip_cases = (
+            ('  RemoteAccessMode: "ssh"\n', "auto"),
+            ("  RemoteAccessMode: ssh # user comment\n", "auto"),
+        )
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "deploy.yaml"
+            for mode_line, expected_mode in skip_cases:
+                with self.subTest(mode_line=mode_line):
+                    p.write_text(
+                        "RemoteAccess:\n"
+                        "  EnableRemoteAccess: true\n"
+                        f"{mode_line}"
+                        "  SSHServer: 127.0.0.1:59999\n"
+                        "  SSHUser: probe-user\n",
+                        encoding="utf-8",
+                    )
+                    with patch("socket.create_connection") as mock_connect:
+                        result = probe_ssh_tunnel(p, timeout=0.01)
+                    mock_connect.assert_not_called()
+                    self.assertFalse(result["enabled"])
+                    self.assertIsNone(result["reachable"])
+                    self.assertEqual(result["detail"], f"ssh_tunnel_unused_in_{expected_mode}_mode")
+
+        # 对照组：单引号会被 poor_yaml_read 剥掉，运行时的确按 ssh 模式走隧道，探针必须真探。
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "deploy.yaml"
+            p.write_text(
+                "RemoteAccess:\n"
+                "  EnableRemoteAccess: true\n"
+                "  RemoteAccessMode: 'ssh'\n"
+                "  SSHServer: 127.0.0.1:59999\n",
+                encoding="utf-8",
+            )
+            with patch("socket.create_connection", side_effect=TimeoutError("down")) as mock_connect:
+                result = probe_ssh_tunnel(p, timeout=0.01, retries=0)
+            mock_connect.assert_called_once()
+            self.assertTrue(result["enabled"])
+            self.assertFalse(result["reachable"])
+
     @patch("dev_tools.alas_maintenance_probe.probe_adb_emulator")
     @patch("dev_tools.alas_maintenance_probe.probe_webui")
     def test_read_live_summary_auto_mode_does_not_report_ssh_unreachable(self, mock_webui, mock_adb):
