@@ -414,11 +414,133 @@ class MaintenanceLiveProbeTests(unittest.TestCase):
             self.assertIsNone(res_off["reachable"])
 
             # 2. 启用 SSH 但服务器无法连接
-            p.write_text("RemoteAccess:\n  EnableRemoteAccess: true\n  SSHServer: 127.0.0.1:59999\n", encoding="utf-8")
+            p.write_text("RemoteAccess:\n  EnableRemoteAccess: true\n  RemoteAccessMode: ssh\n  SSHServer: 127.0.0.1:59999\n", encoding="utf-8")
             with patch("socket.create_connection", side_effect=OSError("refused")):
-                res_on = probe_ssh_tunnel(p, timeout=0.1)
+                res_on = probe_ssh_tunnel(p, timeout=0.1, retries=0)
                 self.assertTrue(res_on["enabled"])
                 self.assertFalse(res_on["reachable"])
+
+    def test_probe_ssh_tunnel_skips_modes_not_using_ssh_tunnel(self):
+        cases = (
+            ("auto", "auto"),
+            ("cloudflare", "cloudflare"),
+            (None, "auto"),
+            ("unexpected-mode", "auto"),
+        )
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "deploy.yaml"
+            for configured_mode, expected_mode in cases:
+                with self.subTest(configured_mode=configured_mode):
+                    mode_line = f"  RemoteAccessMode: {configured_mode}\n" if configured_mode else ""
+                    p.write_text(
+                        "RemoteAccess:\n"
+                        "  EnableRemoteAccess: true\n"
+                        f"{mode_line}"
+                        "  SSHServer: 127.0.0.1:59999\n"
+                        "  SSHUser: probe-user\n",
+                        encoding="utf-8",
+                    )
+                    with patch("socket.create_connection") as mock_connect:
+                        result = probe_ssh_tunnel(p, timeout=0.01)
+                    mock_connect.assert_not_called()
+                    self.assertFalse(result["enabled"])
+                    self.assertIsNone(result["reachable"])
+                    self.assertEqual(result["detail"], f"ssh_tunnel_unused_in_{expected_mode}_mode")
+                    self.assertEqual(result["server"], "127.0.0.1:59999")
+                    self.assertEqual(result["user"], "probe-user")
+
+    def test_probe_ssh_tunnel_retries_real_ssh_modes(self):
+        for mode in ("ssh", "webrtc"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                p = Path(d) / "deploy.yaml"
+                p.write_text(
+                    "RemoteAccess:\n"
+                    "  EnableRemoteAccess: true\n"
+                    f"  RemoteAccessMode: {mode}\n"
+                    "  SSHServer: 127.0.0.1:59999\n",
+                    encoding="utf-8",
+                )
+
+                connection = MagicMock()
+                with patch("socket.create_connection", side_effect=[TimeoutError("jitter"), connection]) as mock_connect:
+                    recovered = probe_ssh_tunnel(p, timeout=0.01)
+                self.assertTrue(recovered["enabled"])
+                self.assertTrue(recovered["reachable"])
+                self.assertEqual(recovered["detail"], "ssh_port_reachable")
+                self.assertEqual(mock_connect.call_count, 2)
+
+                with patch("socket.create_connection", side_effect=TimeoutError("still down")) as mock_connect:
+                    unreachable = probe_ssh_tunnel(p, timeout=0.01, retries=1)
+                self.assertTrue(unreachable["enabled"])
+                self.assertFalse(unreachable["reachable"])
+                self.assertIn("ssh_port_unreachable", unreachable["detail"])
+                self.assertEqual(mock_connect.call_count, 2)
+
+    def test_probe_ssh_tunnel_matches_runtime_poor_yaml_mode_semantics(self):
+        # 运行时 deploy.utils.poor_yaml_read 不剥双引号、不剥行尾注释，
+        # 这两类写法在运行时都会回退 auto；探针必须一致跳过，否则仍会产生 SSH 假告警。
+        skip_cases = (
+            ('  RemoteAccessMode: "ssh"\n', "auto"),
+            ("  RemoteAccessMode: ssh # user comment\n", "auto"),
+        )
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "deploy.yaml"
+            for mode_line, expected_mode in skip_cases:
+                with self.subTest(mode_line=mode_line):
+                    p.write_text(
+                        "RemoteAccess:\n"
+                        "  EnableRemoteAccess: true\n"
+                        f"{mode_line}"
+                        "  SSHServer: 127.0.0.1:59999\n"
+                        "  SSHUser: probe-user\n",
+                        encoding="utf-8",
+                    )
+                    with patch("socket.create_connection") as mock_connect:
+                        result = probe_ssh_tunnel(p, timeout=0.01)
+                    mock_connect.assert_not_called()
+                    self.assertFalse(result["enabled"])
+                    self.assertIsNone(result["reachable"])
+                    self.assertEqual(result["detail"], f"ssh_tunnel_unused_in_{expected_mode}_mode")
+
+        # 对照组：单引号会被 poor_yaml_read 剥掉，运行时的确按 ssh 模式走隧道，探针必须真探。
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "deploy.yaml"
+            p.write_text(
+                "RemoteAccess:\n"
+                "  EnableRemoteAccess: true\n"
+                "  RemoteAccessMode: 'ssh'\n"
+                "  SSHServer: 127.0.0.1:59999\n",
+                encoding="utf-8",
+            )
+            with patch("socket.create_connection", side_effect=TimeoutError("down")) as mock_connect:
+                result = probe_ssh_tunnel(p, timeout=0.01, retries=0)
+            mock_connect.assert_called_once()
+            self.assertTrue(result["enabled"])
+            self.assertFalse(result["reachable"])
+
+    @patch("dev_tools.alas_maintenance_probe.probe_adb_emulator")
+    @patch("dev_tools.alas_maintenance_probe.probe_webui")
+    def test_read_live_summary_auto_mode_does_not_report_ssh_unreachable(self, mock_webui, mock_adb):
+        mock_webui.return_value = {"available": True, "url": "http://127.0.0.1:25548/healthz", "status_code": 200}
+        mock_adb.return_value = {"online": True, "serial": "127.0.0.1:16448", "device_state": "device"}
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            config_dir = root / "config"
+            config_dir.mkdir()
+            (config_dir / "deploy.yaml").write_text(
+                "RemoteAccess:\n"
+                "  EnableRemoteAccess: true\n"
+                "  RemoteAccessMode: auto\n"
+                "  SSHServer: 127.0.0.1:59999\n",
+                encoding="utf-8",
+            )
+            with patch("socket.create_connection") as mock_connect:
+                summary = read_live_summary(alas_root=root, instance="alas", check_ssh=True)
+            mock_connect.assert_not_called()
+            self.assertFalse(summary["ssh"]["enabled"])
+            self.assertIsNone(summary["ssh"]["reachable"])
+            self.assertNotIn("ssh_unreachable", summary["stalled_reasons"])
 
     def test_probe_heartbeat_and_tasks(self):
         with tempfile.TemporaryDirectory() as d:

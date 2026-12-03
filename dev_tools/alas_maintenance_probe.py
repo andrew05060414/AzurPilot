@@ -27,6 +27,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+_PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from deploy.utils import poor_yaml_read
+
 LOG_PATTERN = re.compile(
     r"^(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)"
     r" \| (?P<level>INFO|WARNING|ERROR|CRITICAL) \| (?P<message>.*)$"
@@ -367,8 +373,15 @@ def probe_adb_emulator(
     }
 
 
-def probe_ssh_tunnel(deploy_config_path: Path | None = None, timeout: float = 3.0) -> dict[str, Any]:
-    """只读核查 RemoteAccess SSH 配置与通道连通性（轻量 TCP 连接探测，不执行命令）。"""
+def probe_ssh_tunnel(
+    deploy_config_path: Path | None = None,
+    timeout: float = 5.0,
+    retries: int = 2,
+) -> dict[str, Any]:
+    """只读核查 RemoteAccess SSH 配置与通道连通性（轻量 TCP 连接探测，不执行命令）。
+
+    retries 是首次失败后的额外重试次数；只有 ssh / webrtc 模式依赖 SSH 反向隧道。
+    """
     path = deploy_config_path or Path("config/deploy.yaml")
     if not path.exists():
         cand = Path("D:/模拟器/AzurPilot/config/deploy.yaml")
@@ -378,33 +391,61 @@ def probe_ssh_tunnel(deploy_config_path: Path | None = None, timeout: float = 3.
     if not path.exists():
         return {"enabled": False, "server": None, "user": None, "reachable": None, "detail": "deploy_yaml_missing"}
 
+    # 模式判定必须严格复刻运行时语义：运行时经 deploy.utils.poor_yaml_read 解析
+    # deploy.yaml 后由 module.runtime.remote_access._remote_mode 归一化。poor_yaml_read
+    # 只剥单引号、不剥双引号、不剥行尾注释，所以 `RemoteAccessMode: "ssh"` 或
+    # `RemoteAccessMode: ssh # comment` 在运行时都会落入未知值并回退 auto，
+    # 探针若另行规范文本就会在运行时并不走 SSH 的配置上误探端口。
     try:
-        content = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
+        data = poor_yaml_read(str(path))
+    except (OSError, UnicodeDecodeError) as exc:
         return {"enabled": False, "server": None, "user": None, "reachable": None, "detail": f"read_error: {exc}"}
 
-    enable_match = re.search(r"^\s*EnableRemoteAccess:\s*(true|false)", content, re.MULTILINE | re.IGNORECASE)
-    server_match = re.search(r"^\s*SSHServer:\s*(?P<srv>[^\r\n#]+)", content, re.MULTILINE)
-    user_match = re.search(r"^\s*SSHUser:\s*(?P<usr>[^\r\n#]+)", content, re.MULTILINE)
+    enabled = bool(data.get("EnableRemoteAccess"))
+    raw_mode = data.get("RemoteAccessMode", "auto")
+    mode = str(raw_mode or "auto").strip().lower()
+    if mode not in {"ssh", "webrtc", "auto", "cloudflare"}:
+        mode = "auto"
 
-    enabled = bool(enable_match and enable_match.group(1).lower() == "true")
-    server = server_match.group("srv").strip().strip("'\"") if server_match else None
-    user = user_match.group("usr").strip().strip("'\"") if user_match else None
+    raw_server = data.get("SSHServer")
+    server = raw_server.strip() if isinstance(raw_server, str) and raw_server.strip() else None
+    raw_user = data.get("SSHUser")
+    user = raw_user.strip() if isinstance(raw_user, str) and raw_user.strip() else None
 
-    if not enabled or not server or server.lower() in {"null", "none", ""}:
+    if not enabled or not server:
         return {"enabled": False, "server": server, "user": user, "reachable": None, "detail": "remote_access_disabled"}
+    if mode not in {"ssh", "webrtc"}:
+        return {
+            "enabled": False,
+            "server": server,
+            "user": user,
+            "reachable": None,
+            "detail": f"ssh_tunnel_unused_in_{mode}_mode",
+        }
 
     host, port_str = server.split(":", 1) if ":" in server else (server, "22")
     try:
         port = int(port_str)
-        with socket.create_connection((host, port), timeout=timeout):
-            reachable = True
-            detail = "ssh_port_reachable"
-    except Exception as exc:
-        reachable = False
-        detail = f"ssh_port_unreachable: {type(exc).__name__}"
+    except ValueError as exc:
+        return {
+            "enabled": True,
+            "server": server,
+            "user": user,
+            "reachable": False,
+            "detail": f"ssh_port_unreachable: {type(exc).__name__}",
+        }
 
-    return {"enabled": True, "server": server, "user": user, "reachable": reachable, "detail": detail}
+    attempts = max(1, retries + 1)
+    last_error: Exception | None = None
+    for _attempt in range(attempts):
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return {"enabled": True, "server": server, "user": user, "reachable": True, "detail": "ssh_port_reachable"}
+        except Exception as exc:
+            last_error = exc
+
+    detail = f"ssh_port_unreachable: {type(last_error).__name__}" if last_error else "ssh_port_unreachable"
+    return {"enabled": True, "server": server, "user": user, "reachable": False, "detail": detail}
 
 
 def probe_heartbeat_and_tasks(
