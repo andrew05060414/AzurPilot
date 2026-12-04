@@ -811,12 +811,65 @@ class PatrolTest(unittest.TestCase):
             "asst::BattleFormationTask::set_specific_support_unit | Current support unit usage is not "
             "SupportUnitUsage::Specific",
             "asst::MedicineCounterTaskPlugin::init_count medicine reduce icon analyze failed",
+            "Unknown subProfessionId: mechanizedrifleman for oper: 罗兰",
+            "Unknown subProfessionId: skybreaker for oper: THRM-EX",
+            r"LoadLibrary failed[filename=D:\模拟器\MuMuPlayer-12.0\nx_device/15.0/shell/sdk/external_renderer_ipc.dll] "
+            "[GetLastError()=126] ",
+            r"LoadLibrary failed[filename=C:\MuMu\nx_device\15.0\shell\sdk\external_renderer_ipc.dll] "
+            "[GetLastError()=126]",
+            "LoadLibrary failed[filename=nx_device/15.0/shell/sdk/external_renderer_ipc.dll] [GetLastError()=126]",
+            "asst::VisionHelper::correct_rect image is empty",
+            "asst::FightTimesTaskPlugin::analyze_stage_series unable to match series icon",
         ]
         asst = "".join(f"[2026-11-23 20:10:01.581][ERR][Px22880][Tx17964] {msg}\n" for msg in benign)
         self.assertEqual(self._maa_err_keys(asst), [])
-        # 白名单是整行精确匹配：带上别的内容就不算已知噪音
-        self.assertEqual(len(self._maa_err_keys(
-            "[2026-11-23 20:10:01.581][ERR][Px1][Tx1] Unknown task: FightSeries-OldMethodFlag-Extra\n")), 1)
+        # 白名单与正则都是整行精确匹配：变体、其它版本/DLL 或同类非白名单报错不能被吞掉
+        non_benign = [
+            "Unknown task: FightSeries-OldMethodFlag-Extra",
+            "Unknown subProfessionId:  for oper: 罗兰",
+            "Unknown subProfessionId: mechanizedrifleman for oper: ",
+            "Unknown professionId: sniper for oper: 罗兰",
+            r"LoadLibrary failed[filename=D:\模拟器\MuMuPlayer-12.0\nx_device/12.0/shell/sdk/external_renderer_ipc.dll] "
+            "[GetLastError()=126]",
+            r"LoadLibrary failed[filename=D:\模拟器\MuMuPlayer-12.0\nx_device/15.0/shell/sdk/external_renderer_ipc.dll] "
+            "[GetLastError()=193]",
+            r"LoadLibrary failed[filename=D:\模拟器\MAA-win-x64\onnxruntime.dll] [GetLastError()=126]",
+            r"LoadLibrary failed[filename=D:\模拟器\MuMuPlayer-12.0\nx_device/15.0/shell/sdk/other.dll] "
+            "[GetLastError()=126]",
+            r"LoadLibrary failed[filename=foo_nx_device/15.0/shell/sdk/external_renderer_ipc.dll] "
+            "[GetLastError()=126]",
+            "image is empty",
+            "asst::VisionHelper::correct_rect roi out of bounds",
+            "asst::FightTimesTaskPlugin::analyze_stage_series unable to match series icon extra",
+        ]
+        for msg in non_benign:
+            with self.subTest(msg=msg):
+                self.assertEqual(len(self._maa_err_keys(
+                    f"[2026-11-23 20:10:01.581][ERR][Px1][Tx1] {msg}\n")), 1)
+
+    def test_px2567_real_log_benign_errors_filtered_while_real_error_alerts(self):
+        asst = (
+            "[2026-12-03 03:39:45.833][ERR][Px92888][Tx17716] Unknown subProfessionId: mechanizedrifleman for oper: 罗兰\n"
+            "[2026-12-03 04:00:18.634][INF][Px92888][Tx14730] Loading library"
+            r"[filename=D:\模拟器\MuMuPlayer-12.0\nx_device/15.0/shell/sdk/external_renderer_ipc.dll]" "\n"
+            "[2026-12-03 04:00:18.634][ERR][Px92888][Tx14730] LoadLibrary failed"
+            r"[filename=D:\模拟器\MuMuPlayer-12.0\nx_device/15.0/shell/sdk/external_renderer_ipc.dll] "
+            "[GetLastError()=126] \n"
+            "[2026-12-03 04:00:18.638][INF][Px92888][Tx14730] Successfully loaded MuMu external renderer library "
+            r"from:  D:\模拟器\MuMuPlayer-12.0\nx_device/12.0/shell/sdk/external_renderer_ipc" "\n"
+            "[2026-12-03 04:02:25.819][ERR][Px92888][Tx12443] asst::VisionHelper::correct_rect image is empty\n"
+            "[2026-12-03 04:08:06.899][ERR][Px92888][Tx12443] "
+            "asst::FightTimesTaskPlugin::analyze_stage_series unable to match series icon\n"
+        )
+        now = datetime(2026, 12, 3, 4, 10, 0)
+        self.assertEqual(self._maa_err_keys(asst, now=now), [])
+        # 若真实 12.0 回退也失败或出现其它真报错，仍必须告警
+        fallback_failed = asst + (
+            "[2026-12-03 04:00:18.639][ERR][Px92888][Tx14730] LoadLibrary failed"
+            r"[filename=D:\模拟器\MuMuPlayer-12.0\nx_device/12.0/shell/sdk/external_renderer_ipc.dll] "
+            "[GetLastError()=126]\n"
+        )
+        self.assertEqual(len(self._maa_err_keys(fallback_failed, now=now)), 1)
 
     def test_real_maa_errors_still_alert(self):
         real = [
