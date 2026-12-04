@@ -22,6 +22,8 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
+import zipfile
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -82,6 +84,19 @@ HOST_ALERTS = {"alas:webui_down", "alas:ssh_unreachable"}
 WAKE_STARTED = "[AzurPilot] 长时间等待后启动模拟器"
 WARMUP_DONE = "[预热] 提前启动完成"
 TASK_STARTED = "[AzurPilot] 调度器: 开始任务"
+SCHEDULER_STARTED = "[AzurPilot] 启动调度器循环:"
+# WebUI 手动停止后 module/runtime/scheduler_stop.py 写的收尾块（PX-2452）：调度器已干净退出，心跳停更是预期。
+MANUAL_STOP_MARKERS = ("手动停止收尾", "[WebUI-停止收尾]", "[停止后操作]")
+MANUAL_STOP_EMULATOR_CLOSED = ("[停止后操作] close_emulator", "[WebUI-停止收尾] 模拟器已关闭")
+# 停止收尾之后再出现这些，说明调度器又跑起来了，手动停止抑制立刻失效。
+SCHEDULER_ACTIVE_MARKERS = (SCHEDULER_STARTED, TASK_STARTED, "<<< 应用重启 >>>",
+                            WAKE_STARTED, WARMUP_DONE)
+# 每个 worker（调度器循环或 WebUI 单独跑的任务）构造 AzurLaneAutoScript 时写 logger.hr('Start', level=0)。
+WORKER_START_BANNER = "START"
+# process_manager._run_process() 在 worker 正常结束时写的标记（如 `[alas] exited. Reason: Finish`）。
+WORKER_FINISHED = "exited. Reason: Finish"
+# 实例日志 / 归档：2026-11-30_alas.txt、bak/2026-11-30_alas.zip、bak/2026-11-24~2026-11-30_alas.tar.bz2
+INSTANCE_LOG_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:~(\d{4}-\d{2}-\d{2}))?_(.+?)(\.txt|\.zip|\.tar\.\w+)$")
 
 
 class PatrolCommandError(RuntimeError):
@@ -137,7 +152,8 @@ def parse_log_time(value: str) -> datetime | None:
 def scheduler_wait(log_lines: list[str]) -> tuple[datetime | None, bool]:
     emulator_closed = None
     for line in reversed(log_lines[-200:]):
-        if TASK_STARTED in line:
+        # 新 worker / 调度器启动后，上一个调度器的等待和关模拟器记录都作废（PX-2452 QA-001）。
+        if TASK_STARTED in line or SCHEDULER_STARTED in line or is_worker_start(line):
             break
         if WARMUP_DONE in line:
             emulator_closed = False
@@ -158,10 +174,120 @@ def scheduler_is_sleeping(log_lines: list[str], now: datetime) -> bool:
     return target is not None and target + timedelta(minutes=5) > now
 
 
+def is_worker_start(line: str) -> bool:
+    return line.strip() == WORKER_START_BANNER
+
+
+def is_scheduler_activity(line: str) -> bool:
+    return (is_worker_start(line) or WAIT_RE.search(line) is not None
+            or any(marker in line for marker in SCHEDULER_ACTIVE_MARKERS))
+
+
+def strip_finished_standalone_tasks(log_lines: list[str]) -> list[str]:
+    """去掉日志末尾已经正常结束的独立任务段（QA-004）。
+
+    一段 = START 横幅 ... `exited. Reason: Finish`，中间没有调度器启动 / 开始任务 / 停止收尾。
+    这种 worker 跑完就退出，实例回到它之前的状态；调度器循环退出（如账号需要登录）不算，照常告警。
+    """
+    end = len(log_lines)
+    while True:
+        j = end - 1
+        while j >= 0 and not LINE_TS_RE.match(log_lines[j]) and not is_worker_start(log_lines[j]):
+            j -= 1
+        if j < 0 or WORKER_FINISHED not in log_lines[j]:
+            return log_lines[:end]
+        k = j - 1
+        while k >= 0 and not is_worker_start(log_lines[k]):
+            line = log_lines[k]
+            if SCHEDULER_STARTED in line or TASK_STARTED in line or any(m in line for m in MANUAL_STOP_MARKERS):
+                return log_lines[:end]
+            k -= 1
+        if k < 0:
+            return log_lines[:end]
+        end = k
+
+
+def manual_stop_state(log_lines: list[str]) -> tuple[bool, bool]:
+    """(是否处于 WebUI 手动停止, 停止收尾是否关了模拟器)。
+
+    日志最后一段必须是停止收尾块：收尾块最后一行之后不能再有任何带时间戳的日志
+    （WebUI 单独跑的仓库统计等任务不走调度器循环，只能靠「有新日志」判断，QA-003），
+    也不能有 worker 启动横幅 / 调度器启动 / 开始任务 / 等待 / 应用重启。
+    收尾块内部（如返回主页面时的点击）的日志在最后一个收尾标记之前，不算新活动。
+    停止之后又单独跑完的任务先剥掉，回到停止状态（QA-004）；没跑完的照算新活动。
+    """
+    stripped = strip_finished_standalone_tasks(log_lines)
+    # 停止后又跑过任务，模拟器已被重新用过，停止时「已关模拟器」不再作数。
+    emulator_reused = len(stripped) != len(log_lines)
+    log_lines = stripped
+    last = None
+    for i in range(len(log_lines) - 1, -1, -1):
+        line = log_lines[i]
+        if is_scheduler_activity(line):
+            return False, False
+        if any(marker in line for marker in MANUAL_STOP_MARKERS):
+            last = i
+            break
+        if LINE_TS_RE.match(line):
+            return False, False
+    if last is None:
+        return False, False
+    closed = False
+    for line in reversed(log_lines[:last + 1]):
+        if is_scheduler_activity(line):
+            break
+        if any(marker in line for marker in MANUAL_STOP_EMULATOR_CLOSED):
+            closed = True
+    return True, closed and not emulator_reused
+
+
 def alas_log_lines(root: Path, instance: str, now: datetime, override: Path | None) -> list[str]:
     days = (now - timedelta(days=1), now)
     paths = (override,) if override else tuple(root / "log" / f"{day:%Y-%m-%d}_{instance}.txt" for day in days)
     return [line for path in paths if path.is_file() for line in tail_text(path)]
+
+
+def _archived_tail(path: Path, instance: str, max_bytes: int = 2_000_000) -> list[str]:
+    """只读取归档包里日期最新的那份实例日志尾部。"""
+    suffix = f"_{instance}.txt"
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            names = sorted(n for n in archive.namelist() if Path(n).name.endswith(suffix))
+            data = archive.read(names[-1]) if names else b""
+    else:
+        with tarfile.open(path, "r:*") as archive:
+            members = sorted((m for m in archive.getmembers() if m.isfile() and m.name.endswith(suffix)),
+                             key=lambda m: Path(m.name).name)
+            handle = archive.extractfile(members[-1]) if members else None
+            data = handle.read() if handle else b""
+    return data[-max_bytes:].decode("utf-8", errors="replace").splitlines()
+
+
+def latest_instance_log_lines(root: Path, instance: str, now: datetime) -> list[str]:
+    """近两天没有实例日志时（如手动停止好几天、旧日志已归档），读最近一份更早的实例日志，含 log/bak 归档。
+
+    手动停止后实例不再写日志，停止收尾块只留在当时那份日志里；不读它就会在日期翻页后重新误报（QA-002）。
+    """
+    best: tuple[tuple[str, bool], Path] | None = None
+    today = f"{now:%Y-%m-%d}"
+    for directory in (root / "log", root / "log" / "bak"):
+        if not directory.is_dir():
+            continue
+        for path in directory.iterdir():
+            m = INSTANCE_LOG_RE.match(path.name)
+            if not m or m.group(3) != instance:  # bak/ 里也可能是 copy 模式留下的 .txt
+                continue
+            day = m.group(2) or m.group(1)
+            rank = (day, m.group(4) == ".txt")
+            if day <= today and (best is None or rank > best[0]):
+                best = (rank, path)
+    if best is None:
+        return []
+    path = best[1]
+    try:
+        return tail_text(path) if path.suffix == ".txt" else _archived_tail(path, instance)
+    except (OSError, EOFError, zipfile.BadZipFile, tarfile.TarError):
+        return []
 
 
 def stuck_findings(log_lines: list[str], now: datetime) -> list[dict[str, Any]]:
@@ -315,11 +441,21 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
     webui_ok = (summary.get("webui") or {}).get("available", True)
     emu_ok = emulator_online(summary, serial)
     target, emulator_closed = scheduler_wait(lines)
-    expected_offline = emulator_closed and target is not None and target > now
+    manual_stop, stop_closed_emulator = manual_stop_state(lines)
+    # 手动停止后调度器不会再按计划拉起模拟器，等待期间关掉的模拟器也一直算预期关闭。
+    stop_closed_emulator = manual_stop and (stop_closed_emulator or emulator_closed)
+    expected_offline = (emulator_closed and target is not None and target > now) or stop_closed_emulator
 
     if "heartbeat_expired" in reasons and scheduler_is_sleeping(lines, now):
         log("ALAS 心跳过期，但调度器在合法等待，不告警")
         reasons.remove("heartbeat_expired")
+    hidden = [reason for reason in reasons if reason in WEBUI_DERIVED_REASONS] if manual_stop else []
+    if hidden:
+        # 停止后日志不再更新，心跳会先过期、旧日志归档后还会变成缺失，两种都是预期（QA-002）。
+        log("ALAS 已通过 WebUI 手动停止，不告警心跳：" + ",".join(hidden))
+        reasons = [reason for reason in reasons if reason not in WEBUI_DERIVED_REASONS]
+    if stop_closed_emulator and not emu_ok:
+        log("ALAS 手动停止时已关闭模拟器，不告警模拟器掉线")
     # WebUI 离线只隐藏衍生原因，不能让同一个故障换指纹绕过冷却。
     stalled_key = "alas:stalled:" + ",".join(reasons)
     if not webui_ok:
@@ -705,6 +841,10 @@ def main(argv: list[str] | None = None) -> int:
     state_path = args.state or STATE_PATH
     try:
         lines = alas_log_lines(ALAS_ROOT, args.instance, now, args.alas_log)
+        if not lines and args.alas_log is None:
+            lines = latest_instance_log_lines(ALAS_ROOT, args.instance, now)
+            if lines:
+                log("近两天没有实例日志，改读最近一份更早的实例日志判断是否手动停止")
         maa_log = args.maa_log or MAA_ROOT / "debug" / "asst.log"
         if args.fixture:
             summary = json.loads(args.fixture.read_text(encoding="utf-8"))["alas_summary"]
