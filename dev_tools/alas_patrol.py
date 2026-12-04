@@ -54,17 +54,31 @@ MAA_IDLE_CALLBACKS = {"AllTasksCompleted", "TaskChainStopped"}
 MAA_BUSY_CALLBACKS = {"TaskChainStart", "TaskChainCompleted", "TaskChainError", "TaskChainExtraInfo",
                       "SubTaskStart", "SubTaskCompleted", "SubTaskError", "SubTaskExtraInfo"}
 MAA_BUSY_STALE = timedelta(minutes=30)
-# MAA Core 正常运行时也会打的 [ERR]（PX-2387，2026-11 起 asst.log 实机核对），整行消息精确匹配才过滤：
+# MAA Core 正常运行时也会打的 [ERR]（PX-2387 / PX-2571，2026-11~12 asst.log 实机核对），整行消息精确匹配才过滤：
 # - FightSeries-OldMethodFlag：国服 tasks.json 故意不定义这个旧连战方式探针，每次配置连战都成对报一次
 # - set_specific_support_unit：任务队列初始化时没指定助战干员的常态提示
 # - MedicineCounterTaskPlugin：理智药界面减号图标识别失败后回退，紧接着正常开始行动
+# - VisionHelper::correct_rect image is empty：公招识别单次空图后正常完成 OCR 与公招流程
+# - FightTimesTaskPlugin::analyze_stage_series：剿灭等不支持连战关卡探测失败后正常回退单次作战
 MAA_BENIGN_ERRORS = frozenset({
     "Unknown task: FightSeries-OldMethodFlag",
     "Task FightSeries-OldMethodFlag not found",
     "asst::BattleFormationTask::set_specific_support_unit | Current support unit usage is not "
     "SupportUnitUsage::Specific",
     "asst::MedicineCounterTaskPlugin::init_count medicine reduce icon analyze failed",
+    "asst::VisionHelper::correct_rect image is empty",
+    "asst::FightTimesTaskPlugin::analyze_stage_series unable to match series icon",
 })
+# 带可变参数但格式固定的无害 MAA [ERR]（PX-2571），同样要求整行严格匹配，不放过同类其它故障：
+# - Unknown subProfessionId：资源热更先于 Core 枚举更新时 BattleDataConfig::parse 启动打一次
+# - LoadLibrary failed ... nx_device/15.0/... GetLastError()=126：MuMu 12 先探 15.0 失败后立即回退 12.0
+MAA_BENIGN_PATTERNS = (
+    re.compile(r"^Unknown subProfessionId: [A-Za-z0-9_.-]+ for oper: \S.*$"),
+    re.compile(
+        r"^LoadLibrary failed\[filename=(?:[^\[\]]+[/\\])?nx_device[/\\]15\.0[/\\]shell[/\\]sdk[/\\]"
+        r"external_renderer_ipc\.dll\] \[GetLastError\(\)=126\]$"
+    ),
+)
 # MAA 正常退出（gui.log 有退出记录、进程已不在）前这段时间里的断连 [ERR] 是关模拟器 / 关 MAA 的连带现象
 MAA_EXIT_GRACE = timedelta(seconds=60)
 MAA_GUI_EXITED = ("Shutdown called by `OnClose`", "MaaAssistantArknights GUI exited")
@@ -503,6 +517,11 @@ def run_probe(timezone_offset: str, instance: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- MAA
+def is_benign_maa_error(msg: str) -> bool:
+    text = msg.strip()
+    return text in MAA_BENIGN_ERRORS or any(pattern.fullmatch(text) for pattern in MAA_BENIGN_PATTERNS)
+
+
 def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> list[dict[str, Any]]:
     """MAA：运行状态（进程在跑但日志停更）和近期 [ERR] 行。MAA 没开不算故障。"""
     if not maa_log or not maa_log.exists():
@@ -522,7 +541,7 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
         if exited_at is not None and exited_at - MAA_EXIT_GRACE <= event_time <= exited_at:
             continue
         msg = re.sub(r"\[P\w+\]\[T\w+\]\s*", "", line.split("[ERR]", 1)[1])
-        if msg.strip() in MAA_BENIGN_ERRORS:
+        if is_benign_maa_error(msg):
             continue
         group = log_group(re.sub(r"\d+", "N", sanitize(msg)))
         errs[group] = errs.get(group, 0) + 1
