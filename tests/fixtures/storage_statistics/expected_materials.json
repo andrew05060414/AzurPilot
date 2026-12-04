@@ -1,0 +1,402 @@
+[
+  {
+    "page": 1,
+    "row": 0,
+    "column": 0,
+    "id": "Material_420c9996610ed620",
+    "name": "舰艇辅助教材T4",
+    "amount": null
+  },
+  {
+    "page": 1,
+    "row": 1,
+    "column": 0,
+    "id": "Material_1f6494f38b38abb4",
+    "name": "科技箱T5",
+    "amount": 3
+  },
+  {
+    "page": 1,
+    "row": 1,
+    "column": 1,
+    "id": "Material_1f6494f38b38abb4",
+    "name": "科技箱T5",
+    "amount": 4
+  },
+  {
+    "page": 1,
+    "row": 1,
+    "column": 2,
+    "id": "Material_1f6494f38b38abb4",
+    "name": "科技箱T5",
+    "amount": 5
+  },
+  {
+    "page": 1,
+    "row": 1,
+    "column": 3,
+    "id": "Material_1f6494f38b38abb4",
+    "name": "科技箱T5",
+    "amount": 1
+  },
+  {
+    "page": 1,
+    "row": 1,
+    "column": 4,
+    "id": "Material_66164a092afc18b1",
+    "name": "装备研发图纸UR型",
+    "amount": 48
+  },
+  {
+    "page": 1,
+    "row": 1,
+    "column": 5,
+    "id": "Material_b98085e807fab335",
+    "name": "高级定向蓝图・二期",
+    "amount": 1
+  },
+  {
+    "page": 1,
+    "row": 1,
+    "column": 6,
+    "id": "Material_4684157c8f7f3f56",
+    "name": "蓝图：埃吉尔",
+    "amount": 215
+  },
+  {
+    "page": 1,
+    "row": 2,
+    "column": 0,
+    "id": "Material_d50f09c3ea46715d",
+    "name": "高级定向蓝图・四期",
+    "amount": 6
+  },
+  {
+    "page": 1,
+    "row": 2,
+    "column": 1,
+    "id": "Material_091a4c555da73f4f",
+    "name": "蓝图：普利茅斯",
+    "amount": 215
+  },
+  {
+    "page": 1,
+    "row": 2,
+    "column": 2,
+    "id": "Material_8c3086cd684dfdf0",
+    "name": "蓝图：布雷斯特",
+    "amount": 215
+  },
+  {
+    "page": 1,
+    "row": 2,
+    "column": 3,
+    "id": "Material_ea482bc326772527",
+    "name": "高级定向蓝图・五期",
+    "amount": 77
+  },
+  {
+    "page": 1,
+    "row": 2,
+    "column": 4,
+    "id": "Material_dbe4835648e311c5",
+    "name": "蓝图：奇尔沙治",
+    "amount": 215
+  },
+  {
+    "page": 1,
+    "row": 2,
+    "column": 5,
+    "id": "Material_9fd4e05d4b270f94",
+    "name": "蓝图：兴登堡",
+    "amount": 215
+  },
+  {
+    "page": 2,
+    "row": 0,
+    "column": 0,
+    "id": "Material_abbf2a0fb32de6e5",
+    "name": "蓝图：那不勒斯",
+    "amount": 215
+  },
+  {
+    "page": 2,
+    "row": 0,
+    "column": 3,
+    "id": "Material_7f10acbb858e28bd",
+    "name": "蓝图：梅克伦堡",
+    "amount": 215
+  },
+  {
+    "page": 2,
+    "row": 0,
+    "column": 4,
+    "id": "Material_cab66aeee3f1925e",
+    "name": "蓝图：金狮",
+    "amount": 215
+  },
+  {
+    "page": 2,
+    "row": 1,
+    "column": 1,
+    "id": "Material_305f5a664763c361",
+    "name": "高级定向蓝图・七期",
+    "amount": 76
+  },
+  {
+    "page": 2,
+    "row": 1,
+    "column": 2,
+    "id": "Material_8c89e8f8754bfe64",
+    "name": "特装原型",
+    "amount": null
+  },
+  {
+    "page": 2,
+    "row": 1,
+    "column": 3,
+    "id": "Material_8c54a9d0accf73a8",
+    "name": "训练奖励邀请函",
+    "amount": 1
+  },
+  {
+    "page": 2,
+    "row": 1,
+    "column": 4,
+    "id": "Material_0596afe7bbda27bb",
+    "name": "限量纪念币",
+    "amount": 2
+  },
+  {
+    "page": 2,
+    "row": 1,
+    "column": 6,
+    "id": "Material_d1cd9a0e075267ff",
+    "name": "原型科研图纸·S-III",
+    "amount": null
+  },
+  {
+    "page": 2,
+    "row": 2,
+    "column": 0,
+    "id": "Material_52d5bbe2bb31d693",
+    "name": "原型科研图纸·S-IV",
+    "amount": 77
+  },
+  {
+    "page": 2,
+    "row": 2,
+    "column": 1,
+    "id": "Material_185611f81a7e5530",
+    "name": "原型科研图纸·S-VI",
+    "amount": 43
+  },
+  {
+    "page": 2,
+    "row": 2,
+    "column": 2,
+    "id": "Material_6d435e1894c5c8cb",
+    "name": "原型科研图纸·S-VII",
+    "amount": 41
+  },
+  {
+    "page": 2,
+    "row": 2,
+    "column": 5,
+    "id": "Material_e6df1a541a39f501",
+    "name": "特殊兵装核心",
+    "amount": 854
+  },
+  {
+    "page": 2,
+    "row": 2,
+    "column": 6,
+    "id": "Material_36edc1c7d79ce436",
+    "name": "兵装强化石T3",
+    "amount": 52
+  },
+  {
+    "page": 3,
+    "row": 0,
+    "column": 0,
+    "id": "Material_ce98e11c17f4a7c9",
+    "name": "兵装重构核心T2",
+    "amount": 494
+  },
+  {
+    "page": 3,
+    "row": 0,
+    "column": 1,
+    "id": "Material_2f09f08b5bd9f511",
+    "name": "舰艇攻击教材T3",
+    "amount": 51
+  },
+  {
+    "page": 3,
+    "row": 0,
+    "column": 2,
+    "id": "Material_a9e03b9cb96782c6",
+    "name": "舰艇防御教材T3",
+    "amount": 514
+  },
+  {
+    "page": 3,
+    "row": 0,
+    "column": 3,
+    "id": "Material_f18766193523b7ec",
+    "name": "舰艇辅助教材T3",
+    "amount": 254
+  },
+  {
+    "page": 3,
+    "row": 0,
+    "column": 4,
+    "id": "Material_c1e8be0197df3fa1",
+    "name": "META通用战术教材T3",
+    "amount": 9
+  },
+  {
+    "page": 3,
+    "row": 1,
+    "column": 4,
+    "id": "Material_de3e78f7d7c8f688",
+    "name": "驱逐改造图纸T3",
+    "amount": 273
+  },
+  {
+    "page": 3,
+    "row": 1,
+    "column": 5,
+    "id": "Material_b94e218a350bc0dc",
+    "name": "巡洋改造图纸T3",
+    "amount": 264
+  },
+  {
+    "page": 3,
+    "row": 1,
+    "column": 6,
+    "id": "Material_f4ae90cd1bd5d350",
+    "name": "战列改造图纸T3",
+    "amount": 305
+  },
+  {
+    "page": 3,
+    "row": 2,
+    "column": 0,
+    "id": "Material_737bc5c9a0a9b03e",
+    "name": "航母改造图纸T3",
+    "amount": 442
+  },
+  {
+    "page": 4,
+    "row": 0,
+    "column": 5,
+    "id": "Material_315203730afacf75",
+    "name": "心智魔方",
+    "amount": 5389
+  },
+  {
+    "page": 4,
+    "row": 0,
+    "column": 6,
+    "id": "Material_7e7ceaaba62e7fad",
+    "name": "喵箱SSR型",
+    "amount": 1
+  },
+  {
+    "page": 4,
+    "row": 1,
+    "column": 0,
+    "id": "Material_6288831f66df56a9",
+    "name": "科研测试数据・二期",
+    "amount": 100
+  },
+  {
+    "page": 4,
+    "row": 1,
+    "column": 1,
+    "id": "Material_79088869ab2da970",
+    "name": "科研测试数据・三期",
+    "amount": 100
+  },
+  {
+    "page": 4,
+    "row": 1,
+    "column": 2,
+    "id": "Material_bec46f989559931d",
+    "name": "科研测试数据・四期",
+    "amount": 1100
+  },
+  {
+    "page": 4,
+    "row": 1,
+    "column": 3,
+    "id": "Material_ac16ec8f609d756c",
+    "name": "科研测试数据・五期",
+    "amount": 101
+  },
+  {
+    "page": 4,
+    "row": 1,
+    "column": 4,
+    "id": "Material_5cf5ca2ab380a889",
+    "name": "科研测试数据・六期",
+    "amount": 525
+  },
+  {
+    "page": 4,
+    "row": 1,
+    "column": 5,
+    "id": "Material_c4896f36864a7ba0",
+    "name": "科研测试数据・七期",
+    "amount": 400
+  },
+  {
+    "page": 4,
+    "row": 2,
+    "column": 0,
+    "id": "Material_35d3ade186128c55",
+    "name": "破碎的结晶",
+    "amount": 1373
+  },
+  {
+    "page": 4,
+    "row": 2,
+    "column": 2,
+    "id": "Material_4cccb2ba68a2f470",
+    "name": "结晶化热强钢",
+    "amount": 2259
+  },
+  {
+    "page": 4,
+    "row": 2,
+    "column": 3,
+    "id": "Material_d238f30a24e056d1",
+    "name": "纳米陶铝合金",
+    "amount": 5285
+  },
+  {
+    "page": 4,
+    "row": 2,
+    "column": 4,
+    "id": "Material_25caa97a8763f291",
+    "name": "可塑性机械臂",
+    "amount": 2454
+  },
+  {
+    "page": 4,
+    "row": 2,
+    "column": 5,
+    "id": "Material_819ee0bff528b0cc",
+    "name": "超空泡发生器",
+    "amount": 3662
+  },
+  {
+    "page": 4,
+    "row": 2,
+    "column": 6,
+    "id": "Material_21d28a416e58a34e",
+    "name": "科技箱T4",
+    "amount": 78
+  }
+]

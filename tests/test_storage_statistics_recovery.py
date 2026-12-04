@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from module.exception import StorageStatisticsError
+from module.persistence.database import close_all
 from module.statistics.storage_snapshot import save_snapshot
 from module.storage.statistics import StorageStatistics
 from module.storage.statistics_recognition import StorageRecognitionError, detect_rows
@@ -39,7 +40,7 @@ class StorageRecoveryTests(unittest.TestCase):
         self.task._storage_in_material = Mock(return_value=True)
         self.task.ui_goto_storage = Mock()
         self.task._storage_enter_material = Mock()
-        self.catalog = SimpleNamespace(servers=['cn'], version='test', verify=self.verify)
+        self.catalog = SimpleNamespace(servers=['cn'], version='test', full=False, verify=self.verify)
         self.frames = 0
         self.read_positions = []
         self.device.position = 0.
@@ -130,23 +131,26 @@ class StorageRecoveryTests(unittest.TestCase):
     def test_persistent_failure_stops_and_preserves_snapshot_and_click_protection(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / 'warehouse.db'
-            save_snapshot('recovery_test', 'cn',
-                          [dict(id='old', name='旧物品', group='材料', amount=99)],
-                          started_at='2026-10-01', pages=2, catalog_version='old', database=database)
-            database = database.parent / 'azurpilot.db'
-            before = database.read_bytes()
-            writer = self.enterContext(patch.object(self.module, 'save_snapshot'))
-            self.enterContext(patch.object(self.module, 'StorageCatalog', return_value=self.catalog))
-            self.enterContext(patch.object(self.module.server, 'server', 'cn'))
-            with patch.object(self.module, 'recognize_rows', side_effect=StorageRecognitionError('材料网格不完整')):
-                with self.assertRaisesRegex(StorageStatisticsError, '材料网格不完整'):
-                    self.task.run()
-            self.assertEqual(len(self.device.swipes), 2)
-            self.assertEqual(self.device.position, 0.)
-            self.device.click_record_clear.assert_not_called()
-            self.assertEqual(before, database.read_bytes())
-            writer.assert_not_called()
-            self.task.config.task_delay.assert_called_once_with(success=False)
+            try:
+                save_snapshot('recovery_test', 'cn',
+                              [dict(id='old', name='旧物品', group='材料', amount=99)],
+                              started_at='2026-10-01', pages=2, catalog_version='old', database=database)
+                database = database.parent / 'azurpilot.db'
+                before = database.read_bytes()
+                writer = self.enterContext(patch.object(self.module, 'save_snapshot'))
+                self.enterContext(patch.object(self.module, 'StorageCatalog', return_value=self.catalog))
+                self.enterContext(patch.object(self.module.server, 'server', 'cn'))
+                with patch.object(self.module, 'recognize_rows', side_effect=StorageRecognitionError('材料网格不完整')):
+                    with self.assertRaisesRegex(StorageStatisticsError, '材料网格不完整'):
+                        self.task.run()
+                self.assertEqual(len(self.device.swipes), 2)
+                self.assertEqual(self.device.position, 0.)
+                self.device.click_record_clear.assert_not_called()
+                self.assertEqual(before, database.read_bytes())
+                writer.assert_not_called()
+                self.task.config.task_delay.assert_called_once_with(success=False)
+            finally:
+                close_all(database.parent)
 
     def test_slow_screenshots_expire_thirty_second_window(self):
         self.task._storage_in_material.return_value = False
