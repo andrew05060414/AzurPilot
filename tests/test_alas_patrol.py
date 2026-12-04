@@ -6,7 +6,7 @@ import os
 import tarfile
 import unittest
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -868,7 +868,7 @@ class PatrolTest(unittest.TestCase):
         self.assertEqual(len(patrol.decide([f], state, datetime(2026, 11, 24, 22, 0))), 1)
 
     def test_post_failure_keeps_sanitized_stderr_summary(self):
-        stderr = ("Error: Active duplicate issue exists: PX-2493 [AzurPilot] MAA 日志报错\n"
+        stderr = ("Error: server returned 503 for PX-2493 [AzurPilot] MAA 日志报错\n"
                   "token=test-only-secret " + "x" * 600)
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -881,7 +881,7 @@ class PatrolTest(unittest.TestCase):
                 self.assertEqual(run.call_args.kwargs["stderr"], patrol.subprocess.PIPE)
                 self.assertEqual(run.call_args.kwargs["timeout"], 60)
                 message = str(ctx.exception)
-                self.assertIn("exit 1: Error: Active duplicate issue exists: PX-2493", message)
+                self.assertIn("exit 1: Error: server returned 503 for PX-2493", message)
                 self.assertNotIn("test-only-secret", message)
                 self.assertNotIn("\n", message)
                 self.assertLessEqual(len(message), len("multica issue create exit 1: ") + 300)
@@ -892,8 +892,122 @@ class PatrolTest(unittest.TestCase):
                         str(root / "alas.txt"), "--maa-log", str(root / "asst.log"), "--now", str(NOW)]
                 self.assertEqual(patrol.main(args), 1)
                 logged = (root / "patrol.log").read_text(encoding="utf-8")
-                self.assertIn("ERROR multica issue create exit 1: Error: Active duplicate issue exists", logged)
+                self.assertIn("ERROR multica issue create exit 1: Error: server returned 503", logged)
                 self.assertNotIn("test-only-secret", logged)
+
+    # ---------------------------------------------------------------- PX-2547：服务端同标题去重
+    class FakeServer:
+        """模拟 multica 服务端：活跃票同标题就拒绝（exit 1 + duplicate 原文），可选注入其它失败。"""
+
+        def __init__(self, fail_with=None):
+            self.active = {}
+            self.calls = []
+            self.fail_with = fail_with
+
+        def run(self, cmd, **kwargs):
+            title = cmd[cmd.index("--title") + 1]
+            self.calls.append(title)
+            if self.fail_with:
+                return patrol.subprocess.CompletedProcess(cmd, 1, stdout=None, stderr=self.fail_with)
+            if title in self.active:
+                return patrol.subprocess.CompletedProcess(cmd, 1, stdout=None, stderr=(
+                    f"Error: Active duplicate issue exists: {self.active[title]} {title} (status: todo). "
+                    "Set allow_duplicate=true or use --allow-duplicate to create another.\n"))
+            self.active[title] = f"PX-{9000 + len(self.active)}"
+            return patrol.subprocess.CompletedProcess(cmd, 0, stdout=None, stderr="")
+
+    def _maa_round(self, root, server, errors, now):
+        stamp = (now - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M")
+        (root / "asst.log").write_text("".join(
+            f"[{stamp}:0{i}.000][ERR][Px1][Tx1] {msg}\n" for i, msg in enumerate(errors)), encoding="utf-8")
+        fixture = root / "fixture.json"
+        fixture.write_text(json.dumps({"alas_summary": {}}), encoding="utf-8")
+        args = ["--fixture", str(fixture), "--state", str(root / "state.json"), "--alas-log",
+                str(root / "alas.txt"), "--maa-log", str(root / "asst.log"),
+                "--now", now.strftime("%Y-%m-%d %H:%M:%S")]
+        with patch.object(patrol, "maa_process_running", return_value=True), \
+             patch.object(patrol, "maa_stale_finding", return_value=None), \
+             patch.object(patrol.subprocess, "run", side_effect=server.run):
+            return patrol.main(args)
+
+    def test_multiple_new_maa_err_groups_in_one_round_all_post(self):
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            root, server = Path(directory), self.FakeServer()
+            errors = ["read timeout", "connect failed", "Sub error and not ignored Recruit-Entry"]
+            self.assertEqual(self._maa_round(root, server, errors, NOW), 0)
+            self.assertEqual(len(server.calls), 3)
+            self.assertEqual(len(set(server.calls)), 3, "每个分组标题互不相同")
+            self.assertEqual(len(server.active), 3, "三张票都建出来")
+            self.assertTrue(all(t.startswith("[AzurPilot] MAA 日志报错（分组 ") for t in server.calls))
+            # 下一轮同样的报错：冷却期内一次建票都不发
+            later = datetime(2026, 11, 23, 20, 45, 0)
+            self.assertEqual(self._maa_round(root, server, errors, later), 0)
+            self.assertEqual(len(server.calls), 3)
+            self.assertNotIn("ERROR", (root / "patrol.log").read_text(encoding="utf-8"))
+
+    def test_new_maa_err_group_posts_while_older_group_ticket_open(self):
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            root, server = Path(directory), self.FakeServer()
+            self.assertEqual(self._maa_round(root, server, ["read timeout"], NOW), 0)
+            later = datetime(2026, 11, 23, 20, 45, 0)
+            self.assertEqual(self._maa_round(root, server, ["read timeout", "connect failed"], later), 0)
+            self.assertEqual(len(server.active), 2, "旧分组的票还开着，新分组照样建出")
+
+    def test_maa_err_open_ticket_after_cooldown_is_tracked_not_retried(self):
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            root, server = Path(directory), self.FakeServer()
+            self.assertEqual(self._maa_round(root, server, ["read timeout"], NOW), 0)
+            # 25 小时后同组复发，旧票还没关：服务端拒绝，视为已跟踪、退出码 0
+            day_after = datetime(2026, 11, 24, 21, 15, 0)
+            self.assertEqual(self._maa_round(root, server, ["read timeout"], day_after), 0)
+            self.assertEqual(len(server.calls), 2)
+            logged = (root / "patrol.log").read_text(encoding="utf-8")
+            self.assertIn("已有活跃同标题票 PX-9000", logged)
+            self.assertNotIn("ERROR", logged)
+            # 再下一轮：重新进入冷却，不再发起建票
+            self.assertEqual(self._maa_round(root, server, ["read timeout"], datetime(2026, 11, 24, 21, 45)), 0)
+            self.assertEqual(len(server.calls), 2)
+
+    def test_non_duplicate_create_failure_still_fails_and_retries(self):
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            root = Path(directory)
+            broken = self.FakeServer(fail_with="Error: server returned 503\n")
+            self.assertEqual(self._maa_round(root, broken, ["read timeout"], NOW), 1)
+            healthy = self.FakeServer()
+            self.assertEqual(self._maa_round(root, healthy, ["read timeout"], datetime(2026, 11, 23, 20, 45)), 0)
+            self.assertEqual(len(healthy.active), 1, "上一轮失败没记进冷却，下一轮重试建出")
+
+    def test_duplicate_on_instance_alert_still_fails(self):
+        # 实例级标题不含实例名，duplicate 不能当已跟踪吞掉
+        result = patrol.subprocess.CompletedProcess(
+            [], 1, stdout=None, stderr="Error: Active duplicate issue exists: PX-1 [AzurPilot] ALAS SSH 端口无法连接")
+        with TemporaryDirectory() as directory, \
+             patch.object(patrol.subprocess, "run", return_value=result), \
+             patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            f = patrol.finding("alas:ssh_unreachable", "WARNING", "t", "d", ["a"])
+            with self.assertRaises(patrol.PatrolCommandError):
+                patrol.post(f, False, Path(directory))
+
+    def test_maa_err_title_stable_per_group_and_unique_across_groups(self):
+        def titles(asst):
+            with TemporaryDirectory() as directory:
+                maa_log = Path(directory) / "asst.log"
+                maa_log.write_text(asst, encoding="utf-8")
+                with patch.object(patrol, "maa_process_running", return_value=True), \
+                     patch.object(patrol, "maa_stale_finding", return_value=None):
+                    return sorted(f["title"] for f in patrol.maa_findings(maa_log, NOW))
+        # 只差数字：同一分组、同一标题
+        same = titles("[2026-11-23 20:10:01.000][ERR][Px1][Tx1] Failed to write to IOHandlerWin32, err 232\n"
+                      "[2026-11-23 20:10:02.000][ERR][Px1][Tx1] Failed to write to IOHandlerWin32, err 10054\n")
+        self.assertEqual(len(same), 1)
+        # 前缀相同的长报错：分组不同、标题不同
+        prefix = "asst::DepotRecognitionTask::analyze_basic_items failed to match "
+        diff = titles(f"[2026-11-23 20:10:01.000][ERR][Px1][Tx1] {prefix}DepotAllTab\n"
+                      f"[2026-11-23 20:10:02.000][ERR][Px1][Tx1] {prefix}DepotMaterialTab\n")
+        self.assertEqual(len(diff), 2)
+        self.assertNotEqual(diff[0], diff[1])
+        # 标题不带报错原文
+        self.assertTrue(all("Depot" not in t for t in diff))
 
     def test_maa_process_running_reads_gbk_tasklist_bytes(self):
         not_running = "信息: 没有运行的任务匹配指定标准。\r\n".encode("gbk")

@@ -72,6 +72,8 @@ MAA_GUI_STARTED = "MaaAssistantArknights GUI started"
 # 只在干活时才出现的日志类告警：干净几轮后不清记录，冷却期内复发不重复建票（PX-2387）
 COOLDOWN_STICKY_PREFIXES = ("maa:err:",)
 STDERR_SUMMARY_CHARS = 300
+# 服务端按同标题去重活跃票（PX-2547）：MAA 报错标题带分组哈希，各分组互不相同
+ACTIVE_DUPLICATE_RE = re.compile(r"Active duplicate issue exists:\s*(PX-\d+)")
 MAA_UNKNOWN_STALE = timedelta(hours=6)
 SCROLL_ERROR = "GameStuckError: Scroll drag page error."
 STALLED_REASONS = {
@@ -526,7 +528,7 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
         errs[group] = errs.get(group, 0) + 1
     out = []
     for group, n in errs.items():
-        out.append(finding(f"maa:err:{group}", "WARNING", "[AzurPilot] MAA 日志报错",
+        out.append(finding(f"maa:err:{group}", "WARNING", maa_err_title(group),
                            f"最近 {window_min} 分钟 asst.log 同类 ERR 出现 {n} 次，详细信息见本地 MAA 日志。",
                            ["对照 MAA 当前任务；只读排查，不要重启 MAA。"]))
     if running:
@@ -534,6 +536,15 @@ def maa_findings(maa_log: Path | None, now: datetime, window_min: int = 30) -> l
         if stale:
             out.append(stale)
     return out
+
+
+def maa_err_title(group: str) -> str:
+    """每个 maa:err 分组一个固定标题：同组各轮相同，不同组互不相同（PX-2547）。
+
+    只带分组哈希、不带报错原文：日志内容不出本机（见 test_log_payloads_are_not_exported），
+    对应原文按哈希在本地 asst.log 里查。
+    """
+    return f"[AzurPilot] MAA 日志报错（分组 {group[:8]}）"
 
 
 def maa_normal_exit_time(gui_log: Path) -> datetime | None:
@@ -804,6 +815,12 @@ def post(f: dict[str, Any], dry_run: bool, state_dir: Path) -> None:
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         reason = sanitize(" ".join((r.stderr or "").split()))[:STDERR_SUMMARY_CHARS]
+        duplicate = ACTIVE_DUPLICATE_RE.search(reason)
+        if duplicate and f["key"].startswith("maa:err:"):
+            # 同一分组冷却到期时旧票还开着：那张票就在跟踪这件事，记一笔照常进入冷却，不每轮 exit 1 重试。
+            # 只认 maa:err（标题按分组唯一）；实例级标题不含实例名，吞掉会静默另一个实例的真故障。
+            log(f"已有活跃同标题票 {duplicate.group(1)}，视为已跟踪 {f['fingerprint']} {f['title']}")
+            return
         raise PatrolCommandError(f"multica issue create exit {r.returncode}" + (f": {reason}" if reason else ""))
     log(f"已建票 {f['fingerprint']} {f['title']}")
 
