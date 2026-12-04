@@ -82,11 +82,12 @@ HOST_ALERTS = {"alas:webui_down", "alas:ssh_unreachable"}
 WAKE_STARTED = "[AzurPilot] 长时间等待后启动模拟器"
 WARMUP_DONE = "[预热] 提前启动完成"
 TASK_STARTED = "[AzurPilot] 调度器: 开始任务"
+SCHEDULER_STARTED = "[AzurPilot] 启动调度器循环:"
 # WebUI 手动停止后 module/runtime/scheduler_stop.py 写的收尾块（PX-2452）：调度器已干净退出，心跳停更是预期。
 MANUAL_STOP_MARKERS = ("手动停止收尾", "[WebUI-停止收尾]", "[停止后操作]")
 MANUAL_STOP_EMULATOR_CLOSED = ("[停止后操作] close_emulator", "[WebUI-停止收尾] 模拟器已关闭")
 # 停止收尾之后再出现这些，说明调度器又跑起来了，手动停止抑制立刻失效。
-SCHEDULER_ACTIVE_MARKERS = ("[AzurPilot] 启动调度器循环:", TASK_STARTED, "<<< 应用重启 >>>",
+SCHEDULER_ACTIVE_MARKERS = (SCHEDULER_STARTED, TASK_STARTED, "<<< 应用重启 >>>",
                             WAKE_STARTED, WARMUP_DONE)
 
 
@@ -143,7 +144,8 @@ def parse_log_time(value: str) -> datetime | None:
 def scheduler_wait(log_lines: list[str]) -> tuple[datetime | None, bool]:
     emulator_closed = None
     for line in reversed(log_lines[-200:]):
-        if TASK_STARTED in line:
+        # 新调度器启动后，上一个调度器的等待和关模拟器记录都作废（PX-2452 QA-001）。
+        if TASK_STARTED in line or SCHEDULER_STARTED in line:
             break
         if WARMUP_DONE in line:
             emulator_closed = False

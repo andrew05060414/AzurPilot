@@ -296,6 +296,28 @@ class PatrolTest(unittest.TestCase):
                 self.assertEqual([f["key"] for f in patrol.alas_findings(
                     self.EXPIRED, lines, datetime(2026, 11, 30, 17, 30))], ["alas:stalled:heartbeat_expired"])
 
+    def test_restart_discards_previous_scheduler_wait(self):
+        """QA-001：旧等待未到期、手动停止后重启、首个任务前卡住，仍要报心跳过期和模拟器掉线。"""
+        old_wait = ["2026-11-30 12:00:00 | INFO | [AzurPilot] 等待直到 2026-11-30 18:00:00 执行任务 `Commission`",
+                    "2026-11-30 12:00:01 | INFO | [AzurPilot] 等待期间已关闭模拟器"] + self.PX2451_STOP[2:]
+        started = "2026-11-30 16:48:20.068 | INFO | [AzurPilot] 启动调度器循环: alas"
+        now = datetime(2026, 11, 30, 17, 30)
+        self.assertEqual(patrol.scheduler_wait(old_wait + [started]), (None, False))
+        for online, expected in ((True, ["alas:stalled:heartbeat_expired"]),
+                                 (False, ["alas:emulator_offline", "alas:stalled:heartbeat_expired"])):
+            with self.subTest(online=online):
+                summary = {**self.EXPIRED, "emulator": {"online": online}}
+                self.assertEqual([f["key"] for f in patrol.alas_findings(summary, old_wait + [started], now)],
+                                 expected)
+        # 新调度器自己进入等待时照常按新的等待抑制。
+        new_wait = "2026-11-30 16:48:30 | INFO | [AzurPilot] 等待直到 2026-11-30 18:00:00 执行任务 `Commission`"
+        with patch.object(patrol, "log"):
+            self.assertEqual(patrol.alas_findings(self.EXPIRED, old_wait + [started, new_wait], now), [])
+        # 一直没重启：等待中关掉的模拟器过了原唤醒时间仍保持静默。
+        summary = {**self.EXPIRED, "emulator": {"online": False}}
+        with patch.object(patrol, "log"):
+            self.assertEqual(patrol.alas_findings(summary, old_wait, datetime(2026, 11, 30, 18, 30)), [])
+
     def test_real_stall_without_stop_marker_still_alerts(self):
         lines = self.PX2451_STOP[:2] + ["2026-11-30 12:53:17.000 | INFO | [设备-控制] 点击 (1249, 35) @ GOTO_MAIN"]
         self.assertEqual(patrol.manual_stop_state(lines), (False, False))
