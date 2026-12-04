@@ -332,6 +332,46 @@ class PatrolTest(unittest.TestCase):
                 self.assertEqual([f["key"] for f in patrol.alas_findings(self.EXPIRED, lines, now)],
                                  ["alas:stalled:heartbeat_expired"])
 
+    ONEOFF_FINISHED = ["═" * 20, "START", "═" * 20,
+                       "2026-11-30 16:50:00.000 | INFO | 仓库统计",
+                       "2026-11-30 16:50:05.000 | INFO | [UI] 导航到 page_storage",
+                       "2026-11-30 16:53:00.000 | INFO | [alas] exited. Reason: Finish", ""]
+
+    def test_finished_standalone_task_after_stop_returns_to_quiet(self):
+        """QA-004：停止后单独跑完的任务正常退出，实例回到无 worker 的静止状态。"""
+        now = datetime(2026, 11, 30, 17, 30)
+        for extra in (self.ONEOFF_FINISHED, self.ONEOFF_FINISHED * 2):
+            with self.subTest(n=len(extra)):
+                lines = self.PX2451_STOP + extra
+                self.assertEqual(patrol.manual_stop_state(lines), (True, False))
+                with patch.object(patrol, "log"):
+                    self.assertEqual(patrol.alas_findings(self.EXPIRED, lines, now), [])
+
+    def test_unfinished_or_scheduler_worker_after_stop_still_alerts(self):
+        now = datetime(2026, 11, 30, 17, 30)
+        unfinished = self.ONEOFF_FINISHED[:5]
+        scheduler_exit = ["START", "2026-11-30 16:48:20.068 | INFO | [AzurPilot] 启动调度器循环: alas",
+                          "2026-11-30 16:53:00.000 | INFO | [alas] exited. Reason: Finish"]
+        cases = {
+            "第二个任务没跑完": self.PX2451_STOP + self.ONEOFF_FINISHED + unfinished,
+            "调度器循环退出": self.PX2451_STOP + scheduler_exit,
+            "之前没有手动停止": self.PX2451_STOP[:2] + self.ONEOFF_FINISHED,
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                self.assertEqual(patrol.manual_stop_state(lines), (False, False))
+                self.assertEqual([f["key"] for f in patrol.alas_findings(self.EXPIRED, lines, now)],
+                                 ["alas:stalled:heartbeat_expired"])
+
+    def test_task_after_close_emulator_stop_revokes_expected_shutdown(self):
+        lines = self.PX2451_STOP[:4] + ["2026-11-30 12:53:16.557 | INFO | [停止后操作] close_emulator",
+                                        "2026-11-30 12:53:20.000 | INFO | [WebUI-停止收尾] 模拟器已关闭"]
+        self.assertEqual(patrol.manual_stop_state(lines + self.ONEOFF_FINISHED), (True, False))
+        summary = {**self.EXPIRED, "emulator": {"online": False}}
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(
+                summary, lines + self.ONEOFF_FINISHED, datetime(2026, 11, 30, 17, 30))], ["alas:emulator_offline"])
+
     def test_stop_block_own_logs_are_not_new_activity(self):
         """goto_main 收尾会先点击再写「已返回主页面」，这些都属于收尾块本身。"""
         lines = self.PX2451_STOP[:4] + [

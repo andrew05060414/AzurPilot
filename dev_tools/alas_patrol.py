@@ -93,6 +93,8 @@ SCHEDULER_ACTIVE_MARKERS = (SCHEDULER_STARTED, TASK_STARTED, "<<< 应用重启 >
                             WAKE_STARTED, WARMUP_DONE)
 # 每个 worker（调度器循环或 WebUI 单独跑的任务）构造 AzurLaneAutoScript 时写 logger.hr('Start', level=0)。
 WORKER_START_BANNER = "START"
+# process_manager._run_process() 在 worker 正常结束时写的标记（如 `[alas] exited. Reason: Finish`）。
+WORKER_FINISHED = "exited. Reason: Finish"
 # 实例日志 / 归档：2026-11-30_alas.txt、bak/2026-11-30_alas.zip、bak/2026-11-24~2026-11-30_alas.tar.bz2
 INSTANCE_LOG_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:~(\d{4}-\d{2}-\d{2}))?_(.+?)(\.txt|\.zip|\.tar\.\w+)$")
 
@@ -181,6 +183,30 @@ def is_scheduler_activity(line: str) -> bool:
             or any(marker in line for marker in SCHEDULER_ACTIVE_MARKERS))
 
 
+def strip_finished_standalone_tasks(log_lines: list[str]) -> list[str]:
+    """去掉日志末尾已经正常结束的独立任务段（QA-004）。
+
+    一段 = START 横幅 ... `exited. Reason: Finish`，中间没有调度器启动 / 开始任务 / 停止收尾。
+    这种 worker 跑完就退出，实例回到它之前的状态；调度器循环退出（如账号需要登录）不算，照常告警。
+    """
+    end = len(log_lines)
+    while True:
+        j = end - 1
+        while j >= 0 and not LINE_TS_RE.match(log_lines[j]) and not is_worker_start(log_lines[j]):
+            j -= 1
+        if j < 0 or WORKER_FINISHED not in log_lines[j]:
+            return log_lines[:end]
+        k = j - 1
+        while k >= 0 and not is_worker_start(log_lines[k]):
+            line = log_lines[k]
+            if SCHEDULER_STARTED in line or TASK_STARTED in line or any(m in line for m in MANUAL_STOP_MARKERS):
+                return log_lines[:end]
+            k -= 1
+        if k < 0:
+            return log_lines[:end]
+        end = k
+
+
 def manual_stop_state(log_lines: list[str]) -> tuple[bool, bool]:
     """(是否处于 WebUI 手动停止, 停止收尾是否关了模拟器)。
 
@@ -188,7 +214,12 @@ def manual_stop_state(log_lines: list[str]) -> tuple[bool, bool]:
     （WebUI 单独跑的仓库统计等任务不走调度器循环，只能靠「有新日志」判断，QA-003），
     也不能有 worker 启动横幅 / 调度器启动 / 开始任务 / 等待 / 应用重启。
     收尾块内部（如返回主页面时的点击）的日志在最后一个收尾标记之前，不算新活动。
+    停止之后又单独跑完的任务先剥掉，回到停止状态（QA-004）；没跑完的照算新活动。
     """
+    stripped = strip_finished_standalone_tasks(log_lines)
+    # 停止后又跑过任务，模拟器已被重新用过，停止时「已关模拟器」不再作数。
+    emulator_reused = len(stripped) != len(log_lines)
+    log_lines = stripped
     last = None
     for i in range(len(log_lines) - 1, -1, -1):
         line = log_lines[i]
@@ -207,7 +238,7 @@ def manual_stop_state(log_lines: list[str]) -> tuple[bool, bool]:
             break
         if any(marker in line for marker in MANUAL_STOP_EMULATOR_CLOSED):
             closed = True
-    return True, closed
+    return True, closed and not emulator_reused
 
 
 def alas_log_lines(root: Path, instance: str, now: datetime, override: Path | None) -> list[str]:
