@@ -197,7 +197,8 @@ class StorageCatalog:
         card.identifier = identifier
         score = self._scores(card.image, card.context, identifier).get(identifier, -1.)
         if self.full and score < .90 and card.context is not None:
-            score = self.materials.scores(card.image, identifier, context=card.context)[identifier]
+            # verify_targets 允许 2px 横向抖动，叠加素材自身偏移会超出首次识别的 2px 搜索窗。
+            score = self.materials.scores(card.image, identifier, context=card.context, margin=3)[identifier]
         if self.full and .74 <= score < .90 and identifier in self.tracked_ids:
             score = self._legacy_scores(card.image, card.context, identifier).get(identifier, score)
         if score < .90:

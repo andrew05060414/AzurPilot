@@ -48,11 +48,16 @@ class MaterialTemplates:
         return grid
 
     @staticmethod
-    def _scores(grid, image, names=None):
+    def _scores(grid, image, names=None, margin=2):
         x1, y1, x2, y2 = grid.template_area
-        return grid.match_scores(image, names, search_area=(x1 - 2, y1 - 2, x2 + 2, y2 + 2))
+        return grid.match_scores(image, names, search_area=(x1 - margin, y1 - margin, x2 + margin, y2 + margin))
 
-    def scores(self, icon, identifier=None, *, context=None):
+    def scores(self, icon, identifier=None, *, context=None, margin=2):
+        """``margin`` 是 96px 尺度下模板中心的搜索半径。
+
+        首次识别保持 2px，避免相似物品在更宽窗口里抬高次优分；同页复核已锁定身份，
+        可传 3px 吸收 128px 下 2px 轮廓抖动（约 1.5px）叠加素材自身约 1px 偏移。
+        """
         if context is not None:
             icon = context[2:130, 2:130]
         image = cv2.resize(icon, (96, 96), interpolation=cv2.INTER_CUBIC)
@@ -62,14 +67,14 @@ class MaterialTemplates:
             names.intersection_update((identifier,))
         scores = {}
         for grid in self.grids.values():
-            scores.update(self._scores(grid, image, names.intersection(grid.templates)))
+            scores.update(self._scores(grid, image, names.intersection(grid.templates), margin))
         details = {}
         for name, score in scores.items():
             family = self.detail_families.get(name)
             if score < .90 or family is None:
                 continue
             if family not in details:
-                fields = self._scores(self.detail_grids[family], image)
+                fields = self._scores(self.detail_grids[family], image, margin=margin)
                 details[family] = max(fields, key=fields.get) if fields else None
             if details[family] != name:
                 scores[name] = 0.
