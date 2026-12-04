@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from module.base.utils import load_image
+from module.persistence.database import close_all
 from module.statistics.storage_snapshot import latest_snapshot, save_snapshot
 from module.storage.statistics import StorageStatistics
 from module.storage.statistics_recognition import (StorageCard, StorageCatalog, StorageRecognitionError,
@@ -28,9 +29,13 @@ class OtherAccountTests(unittest.TestCase):
         image = load_image(str(FIXTURES / 'other_account_four_gifts.png'))
         rows = recognize_rows(image, self.catalog, target_only=True)
         self.assertEqual([(card.identifier, card.amount) for row in rows for card in row if card.identifier],
-                         [('PrototypeGearPartsT5', 100), ('GearDesignPlanGunT5', 18),
-                          ('GearDesignPlanTorpedoT5', 24), ('GearDesignPlanAntiAirT5', 17),
-                          ('GearDesignPlanPlaneT5', 30), ('SecretDesignPlanT5', 5)])
+                         [('Material_420c9996610ed620', None), ('PrototypeGearPartsT5', 100),
+                          ('GearDesignPlanGunT5', 18), ('GearDesignPlanTorpedoT5', 24),
+                          ('GearDesignPlanAntiAirT5', 17), ('GearDesignPlanPlaneT5', 30),
+                          ('SecretDesignPlanT5', 5), ('Material_1f6494f38b38abb4', 74),
+                          ('Material_1f6494f38b38abb4', 78), ('Material_1f6494f38b38abb4', 74),
+                          ('Material_1f6494f38b38abb4', 64), ('Material_66164a092afc18b1', 111),
+                          ('Material_4684157c8f7f3f56', 215)])
         self.assertTrue(all(same_targets(a, b)
                             for a, b in zip(rows, verify_targets(detect_rows(image), rows, self.catalog))))
 
@@ -39,7 +44,10 @@ class OtherAccountTests(unittest.TestCase):
         rows = recognize_rows(image, self.catalog, target_only=True)
         self.assertEqual([(card.identifier, card.amount) for row in rows for card in row if card.identifier],
                          [('GearDesignPlanGunT5', 3), ('GearDesignPlanTorpedoT5', 3),
-                          ('GearDesignPlanAntiAirT5', 1), ('SecretDesignPlanT5', 3)])
+                          ('GearDesignPlanAntiAirT5', 1), ('SecretDesignPlanT5', 3),
+                          ('Material_1f6494f38b38abb4', 1), ('Material_66164a092afc18b1', 8),
+                          ('Material_73d0a6125178de5c', 8), ('Material_d50f09c3ea46715d', 25),
+                          ('Material_dbe4835648e311c5', 26), ('Material_9fd4e05d4b270f94', 12)])
 
     def test_damaged_first_or_last_digit_of_thirty_is_rejected(self):
         card = detect_rows(load_image(str(FIXTURES / 'other_account_four_gifts.png')))[0][5]
@@ -125,16 +133,27 @@ class AccountTraversalTests(unittest.TestCase):
 
                 task.loop = frames
                 database = Path(directory) / 'azurpilot.db'
-                with patch.object(module, 'Timer', FrameTimer), patch.object(module, 'logger'), \
-                     patch.object(module, 'save_snapshot',
-                                  side_effect=lambda *args, **kwargs: save_snapshot(*args, **kwargs, database=database)), \
-                     patch.object(task, '_scan_pass', wraps=task._scan_pass) as scan:
-                    task.run()
-                scan.assert_called_once()
-                expected = {case['id']: case['amount'] + amounts.get(case['id'], 0) for case in original}
-                snapshot = latest_snapshot('compatibility_test', database=database)
-                self.assertEqual({item['id']: item['amount'] for item in snapshot['items']}, expected)
-                task.config.task_delay.assert_called_once_with(minute=7 * 1440)
+                try:
+                    with patch.object(module, 'Timer', FrameTimer), patch.object(module, 'logger'), \
+                         patch.object(module, 'save_snapshot',
+                                      side_effect=lambda *args, **kwargs: save_snapshot(*args, **kwargs, database=database)), \
+                         patch.object(task, '_scan_pass', wraps=task._scan_pass) as scan:
+                        task.run()
+                    scan.assert_called_once()
+                    expected = {case['id']: case['amount'] + amounts.get(case['id'], 0) for case in original}
+                    snapshot = latest_snapshot('compatibility_test', database=database)
+                    actual = {item['id']: item['amount'] for item in snapshot['items']}
+                    self.assertEqual({key: actual[key] for key in expected}, expected)
+                    extra_checks = {
+                        'other_account_four_gifts.png': {'Material_1f6494f38b38abb4': 303, 'Material_315203730afacf75': 5389},
+                        'other_account_no_gifts.png': {'Material_1f6494f38b38abb4': 14, 'Material_315203730afacf75': 5389},
+                        'live_connected_gold_amounts.png': {'Material_1f6494f38b38abb4': 13, 'Material_315203730afacf75': 10984},
+                    }
+                    for key, value in extra_checks[name].items():
+                        self.assertEqual(actual[key], value)
+                    task.config.task_delay.assert_called_once_with(minute=7 * 1440)
+                finally:
+                    close_all(database.parent)
 
 
 if __name__ == '__main__':

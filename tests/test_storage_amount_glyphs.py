@@ -51,9 +51,16 @@ class GrayAmountTests(unittest.TestCase):
         # 本帧未参与 amount_glyphs 模板生成；旧版在同一帧持续拒绝读取 20。
         rows = recognize_rows(load_image(str(FIXTURES / 'live_unseen_amounts.png')), self.catalog)
         self.assertEqual([(card.identifier, card.amount) for row in rows for card in row if card.identifier],
-                         [('PrototypeGearPartsT5', 153), ('GearDesignPlanGunT5', 46),
-                          ('GearDesignPlanTorpedoT5', 20), ('GearDesignPlanAntiAirT5', 46),
-                          ('GearDesignPlanPlaneT5', 58)])
+                         [('Material_3bff0cbdbddb457a', 1), ('Material_2990da639b5cb373', 1),
+                          ('Material_2990da639b5cb373', 1), ('Material_d1bfa314212258c9', 1),
+                          ('Material_3bff0cbdbddb457a', 1), ('Material_2990da639b5cb373', 1),
+                          ('Material_3bff0cbdbddb457a', 1), ('Material_2990da639b5cb373', 1),
+                          ('Material_52c3c23d9d9c2b37', None), ('Material_52c3c23d9d9c2b37', 1),
+                          ('Material_ca8535d67f307a83', 1), ('Material_eec776aec74acad9', 1),
+                          ('Material_e4aa086b2f539ba7', 1), ('Material_2972b39fda78c543', None),
+                          ('Material_420c9996610ed620', None), ('PrototypeGearPartsT5', 153),
+                          ('GearDesignPlanGunT5', 46), ('GearDesignPlanTorpedoT5', 20),
+                          ('GearDesignPlanAntiAirT5', 46), ('GearDesignPlanPlaneT5', 58)])
 
     def test_subpixel_sampling_preserves_all_digits(self):
         # 这是合成相位回归，不能代替上面的独立原生帧或整仓实机验收。
@@ -76,6 +83,8 @@ class GrayAmountTests(unittest.TestCase):
         self.assertEqual([(card.identifier, card.amount) for row in rows for card in row if card.identifier],
                          [('PlateGunT4', 497), ('PlateTorpedoT4', 1659), ('PlateAntiAirT4', 1269),
                           ('PlatePlaneT4', 1629), ('PrototypeGearPartsT4', 745),
+                          ('Material_de3e78f7d7c8f688', 273), ('Material_b94e218a350bc0dc', 264),
+                          ('Material_f4ae90cd1bd5d350', 305), ('Material_737bc5c9a0a9b03e', 442),
                           ('Ultra_High_Purity_Metals', 5016), ('Military_Grade_Electronic_Components', 3585),
                           ('HBX_Blend_Gunpowder', 3785), ('High_Durability_Elastomers', 5635),
                           ('Superconductive_Metals', 4230)])
@@ -91,12 +100,15 @@ class GrayAmountTests(unittest.TestCase):
                               self.catalog, target_only=True)
         self.assertEqual({card.identifier: card.amount for row in rows for card in row if card.identifier}, {
             'PlateGunT4': 104, 'PlateTorpedoT4': 1732, 'PlateAntiAirT4': 980, 'PlatePlaneT4': 1750,
-            'PrototypeGearPartsT4': 767, 'Ultra_High_Purity_Metals': 5126,
+            'PrototypeGearPartsT4': 767, 'Material_de3e78f7d7c8f688': 274,
+            'Material_b94e218a350bc0dc': 268, 'Material_f4ae90cd1bd5d350': 310,
+            'Material_737bc5c9a0a9b03e': 456, 'Ultra_High_Purity_Metals': 5126,
             'Military_Grade_Electronic_Components': 3683, 'HBX_Blend_Gunpowder': 3865,
             'High_Durability_Elastomers': 5759, 'Superconductive_Metals': 4296,
             'Corrosion_Resistant_Alloys': 5396, 'GearDesignPlanGunT4': 716,
             'GearDesignPlanTorpedoT4': 871, 'GearDesignPlanAntiAirT4': 913,
-            'GearDesignPlanPlaneT4': 779, 'SecretDesignPlanT4': 794})
+            'GearDesignPlanPlaneT4': 779, 'SecretDesignPlanT4': 794,
+            'Material_315203730afacf75': 5595})
         self.assertTrue(all(card.error is None for row in rows for card in row))
 
 
