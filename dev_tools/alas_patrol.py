@@ -542,9 +542,10 @@ def maa_err_title(group: str) -> str:
     """每个 maa:err 分组一个固定标题：同组各轮相同，不同组互不相同（PX-2547）。
 
     只带分组哈希、不带报错原文：日志内容不出本机（见 test_log_payloads_are_not_exported），
-    对应原文按哈希在本地 asst.log 里查。
+    对应原文按哈希在本地 asst.log 里查。用完整分组哈希、不截短：标题与分组一一对应，
+    否则前缀相同的两组会撞成同一标题，后一组被当成 duplicate 吞掉（PX-2547 F1）。
     """
-    return f"[AzurPilot] MAA 日志报错（分组 {group[:8]}）"
+    return f"[AzurPilot] MAA 日志报错（分组 {group}）"
 
 
 def maa_normal_exit_time(gui_log: Path) -> datetime | None:

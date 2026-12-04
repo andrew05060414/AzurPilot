@@ -988,6 +988,22 @@ class PatrolTest(unittest.TestCase):
             with self.assertRaises(patrol.PatrolCommandError):
                 patrol.post(f, False, Path(directory))
 
+    def test_maa_err_groups_sharing_hash_prefix_still_post_separately(self):
+        # PX-2547 F1：两组完整哈希不同但前 8 位相同，也要各建一张票，不能被 duplicate 吞掉
+        groups = {"read timeout": "99555abac19be293", "connect failed": "99555aba0e723850"}
+
+        def fake_group(message):
+            return next(g for text, g in groups.items() if text in message)
+
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"), \
+             patch.object(patrol, "log_group", side_effect=fake_group):
+            root, server = Path(directory), self.FakeServer()
+            self.assertEqual(self._maa_round(root, server, list(groups), NOW), 0)
+            self.assertEqual(len(server.active), 2)
+            for group in groups.values():
+                self.assertTrue(any(group in title for title in server.active), group)
+            self.assertNotIn("已有活跃同标题票", (root / "patrol.log").read_text(encoding="utf-8"))
+
     def test_maa_err_title_stable_per_group_and_unique_across_groups(self):
         def titles(asst):
             with TemporaryDirectory() as directory:
