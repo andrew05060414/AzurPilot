@@ -11,7 +11,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-import pytest
 
 from module.base.utils import load_image
 from module.exception import StorageStatisticsError
@@ -82,20 +81,19 @@ class RecognitionTests(unittest.TestCase):
                           ('Material_ce98e11c17f4a7c9', 99)])
         self.assertTrue(all(65 <= card.area[1] and card.area[3] < 637 for row in rows for card in row))
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason='上游 #1542 启用 catalog.full 后，live_scroll_start/overlap 重叠行跨帧识别与数量读数不一致（col 1/2/5），导致 same_row 返回 False',
-    )
-    def test_live_scroll_and_rainbow_animation_preserve_unique_overlap(self):
-        before, after = [recognize_rows(load_image(str(FIXTURES / name)), self.catalog)
+    def test_live_scroll_and_rainbow_animation_keep_targets_on_numbered_overlap(self):
+        # 扫描自 3fea7be61 起只按标定行号拼接（_scan_paged/_scan_pass 都传 row_start）；
+        # 完整目录下滚动帧里的紫色格可能一帧读出、一帧残缺，只作废该格，不能拖垮整页或目标数量。
+        before, after = [recognize_rows(load_image(str(FIXTURES / name)), self.catalog, target_only=True)
                          for name in ['live_scroll_start.png', 'live_scroll_overlap.png']]
-        self.assertTrue(same_row(before[-1], after[0]))
-        self.assertFalse(same_row(before[1], after[0]))
         scan = StorageTraversal()
-        scan.append(before)
-        scan.append(after)
+        scan.append(before, row_start=0)
+        scan.append(after, row_start=len(before) - 1)
         self.assertEqual(len(scan.rows), 5)
-        self.assertEqual(scan.rows[3][1].amount, 153)
+        self.assertEqual((scan.rows[3][1].identifier, scan.rows[3][1].amount), ('PrototypeGearPartsT5', 153))
+        overlap = [(card.identifier, card.amount) for card in scan.rows[2]]
+        self.assertEqual(overlap[0], ('Material_2990da639b5cb373', 1))
+        self.assertEqual([card.amount for card in scan.rows[2] if card.error is not None], [None] * 4)
 
     def test_live_glowing_item_remains_the_same_card(self):
         first, second = [StorageCard((0, 0, 128, 128), load_image(str(FIXTURES / f'live_glow_{n}.png')))

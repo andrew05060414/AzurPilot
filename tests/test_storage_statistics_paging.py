@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
-import pytest
 
 from module.base.utils import load_image
 from module.storage.statistics_recognition import (StorageCard, StorageCatalog, StorageRecognitionError,
@@ -152,7 +151,7 @@ class ThreeRowPagingTests(unittest.TestCase):
     def test_same_page_horizontal_contour_jitter_preserves_native_counts(self):
         image = load_image(str(FIXTURES / 'page_3.png'))
         previous = recognize_rows(image, self.catalog, target_only=True)
-        for offset in (-1, 1, 2):
+        for offset in (-2, -1, 1, 2):
             with self.subTest(offset=offset):
                 rows = detect_rows(image)
                 for row in rows:
@@ -163,23 +162,28 @@ class ThreeRowPagingTests(unittest.TestCase):
                         card.context = image[y0 - 2:y1 + 4, x0 + offset - 2:x1 + offset + 4].copy()
                 confirmed = verify_targets(rows, previous, self.catalog)
                 self.assertTrue(all(same_targets(a, b) for a, b in zip(confirmed, previous)))
+                self.assertIsNotNone(confirmed[0][1].amount)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason='上游 #1542 启用 catalog.full 后，page_3.png R0C1 Material_2f09f08b5bd9f511 本身偏左约 1px，在 offset=-2（96px 下 -1.5px）时超出 MaterialTemplates._scores 的 ±2px 搜索窗（相似度 0.840 < 0.90）',
-    )
-    def test_same_page_horizontal_contour_jitter_minus_two_hits_material_search_window(self):
+    def test_same_page_jitter_window_does_not_accept_other_targets(self):
+        # 放宽到 3px 的复核窗口只用于已锁定身份；同页其它金/彩物品（含同族部件）仍必须被拒绝。
         image = load_image(str(FIXTURES / 'page_3.png'))
         previous = recognize_rows(image, self.catalog, target_only=True)
-        rows = detect_rows(image)
-        for row in rows:
-            for card in row:
-                x0, y0, x1, y1 = card.area
-                card.area = (x0 - 2, y0, x1 - 2, y1)
-                card.image = image[y0:y1, x0 - 2:x1 - 2].copy()
-                card.context = image[y0 - 2:y1 + 4, x0 - 4:x1 + 2].copy()
-        confirmed = verify_targets(rows, previous, self.catalog)
-        self.assertTrue(all(same_targets(a, b) for a, b in zip(confirmed, previous)))
+        targets = [card for row in previous for card in row if card.identifier]
+        for offset in (-2, 0, 2):
+            rows = detect_rows(image)
+            for row in rows:
+                for card in row:
+                    x0, y0, x1, y1 = card.area
+                    card.image = image[y0:y1, x0 + offset:x1 + offset].copy()
+                    card.context = image[y0 - 2:y1 + 4, x0 + offset - 2:x1 + offset + 4].copy()
+            cards = {card.area: card for row in rows for card in row}
+            for old in targets:
+                card = cards[old.area]
+                scores = {other.identifier: self.catalog.materials.scores(
+                    card.image, other.identifier, context=card.context, margin=3)[other.identifier]
+                    for other in targets if other.identifier != old.identifier}
+                with self.subTest(offset=offset, card=old.identifier):
+                    self.assertLess(max(scores.values()), .90, scores)
 
     def test_same_page_actual_movement_or_empty_slot_change_stops_immediately(self):
         image = load_image(str(FIXTURES / 'page_3.png'))
