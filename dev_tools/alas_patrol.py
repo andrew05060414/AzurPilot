@@ -244,7 +244,7 @@ def latest_instance_log_lines(root: Path, instance: str, now: datetime) -> list[
             continue
         for path in directory.iterdir():
             m = INSTANCE_LOG_RE.match(path.name)
-            if not m or m.group(3) != instance or (m.group(4) == ".txt") != (directory.name == "log"):
+            if not m or m.group(3) != instance:  # bak/ 里也可能是 copy 模式留下的 .txt
                 continue
             day = m.group(2) or m.group(1)
             rank = (day, m.group(4) == ".txt")

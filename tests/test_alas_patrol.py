@@ -358,6 +358,8 @@ class PatrolTest(unittest.TestCase):
         text = ("\n".join(lines) + "\n").encode("utf-8")
         if kind == "txt":
             (root / "log" / "2026-11-30_alas.txt").write_bytes(text)
+        elif kind == "bak-txt":  # logger.expire() 的 copy 模式
+            (root / "log" / "bak" / "2026-11-30_alas.txt").write_bytes(text)
         elif kind == "zip":
             with zipfile.ZipFile(root / "log" / "bak" / "2026-11-30_alas.zip", "w") as archive:
                 archive.writestr("2026-11-30_alas.txt", text)
@@ -376,7 +378,7 @@ class PatrolTest(unittest.TestCase):
 
     def test_manual_stop_older_than_two_days_does_not_refile(self):
         """QA-002：停止后实例不再写日志，两天后停止收尾块只在旧日志或归档里，也不能重新误报。"""
-        for kind in ("txt", "zip", "tar"):
+        for kind in ("txt", "bak-txt", "zip", "tar"):
             for reason in ("heartbeat_expired", "heartbeat_absent"):
                 with self.subTest(kind=kind, reason=reason), TemporaryDirectory() as directory:
                     root = Path(directory)
