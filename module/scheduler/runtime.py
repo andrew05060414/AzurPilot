@@ -120,7 +120,7 @@ class SchedulerRuntime:
 
     def next_task(self):
         while True:
-            if getattr(self.script, '_account_login_required', False):
+            if getattr(self.script, '_account_login_required', False) is True:
                 return None
             try:
                 self.load_program()
@@ -157,7 +157,7 @@ class SchedulerRuntime:
                 if effect.kind == 'refresh':
                     names = effect.payload['resources']
                     success = self.refresh(names)
-                    if getattr(self.script, '_account_login_required', False):
+                    if getattr(self.script, '_account_login_required', False) is True:
                         return None
                     self.engine.resume(success)
                     continue
@@ -213,8 +213,19 @@ class SchedulerRuntime:
             return
         if not self.invocation or task != self.invocation['task']:
             return
-        status = 'yielded' if self.yield_reason else 'completed' if success is True else 'recoverable' if success == 'recoverable' else 'failed'
-        self.engine.resume({'task': task, 'status': status, 'reason': self.yield_reason, 'finishedAt': now().isoformat(sep=' ')})
+        if self.yield_reason:
+            status, reason = 'yielded', self.yield_reason
+        elif success is True:
+            status, reason = 'completed', ''
+        elif success == 'scheduled_restart':
+            status, reason = 'yielded', '定时重启模拟器'
+        elif success == 'logged_in_elsewhere':
+            status, reason = 'yielded', '账号在别处登录，已关闭模拟器等待重启'
+        elif success == 'recoverable':
+            status, reason = 'recoverable', ''
+        else:
+            status, reason = 'failed', ''
+        self.engine.resume({'task': task, 'status': status, 'reason': reason, 'finishedAt': now().isoformat(sep=' ')})
         self.overlay, self.invocation = {}, None
         self.attach(self.script.config)
         self.script.config.bind(self.script.config.task)
