@@ -757,6 +757,54 @@ class PatrolTest(unittest.TestCase):
                 self.assertEqual(keys(self._emu("127.0.0.1:16480"), config), [], "非 adb serial 回退探针结果")
         self.assertEqual(keys({"webui": {"available": True}, "emulator": {"online": True}}, "127.0.0.1:16448"), [])
 
+    def test_odd_port_digits_normalize_or_fall_back(self):
+        # PX-2555：上标数字曾让 int() 抛 ValueError 整轮崩溃；全角、前导零拼出的串口和 adb 对不上而误报离线
+        keys = lambda summary, serial: [f["key"] for f in patrol.alas_findings(summary, [], NOW, serial)]
+        for config in ("１６４４８", "016448", "127.0.0.1:１６４４８", "127.0.0.1:016448", "127.0.0.1：０１６４４８",
+                       "16448", "127.0.0.1:16448"):
+            with self.subTest(config=config):
+                self.assertEqual(patrol.adb_serial(config), "127.0.0.1:16448")
+                self.assertEqual(keys(self._emu("127.0.0.1:16448"), config), [])
+                self.assertEqual(keys(self._emu("127.0.0.1:16480"), config), ["alas:emulator_offline"],
+                                 "规范后仍按真实串口判离线")
+        self.assertEqual(patrol.adb_serial("emulator-５５５４"), "emulator-5554")
+        self.assertEqual(patrol.adb_serial("5555.16384"), "127.0.0.1:16384")
+        huge = "9" * 5000
+        for config in ("1644²", "127.0.0.1:1644²", "127.0.0.1:", "127.0.0.1:-1", "127.0.0.1:0",
+                       "127.0.0.1:70000", "emulator-", "emulator-5554²", "１２７.0.0.1:16448",
+                       "-1", "0", "1000", "65536", "70000", "+16448", "emulator-0", "emulator--1",
+                       huge, f"127.0.0.1:{huge}", f"emulator-{huge}", f"{'0' * 5000}16448"):
+            with self.subTest(config=config):
+                self.assertIsNone(patrol.adb_serial(config))
+                self.assertEqual(keys(self._emu("127.0.0.1:16480"), config), [], "认不了回退探针 online")
+                self.assertEqual(keys(self._emu(), config), ["alas:emulator_offline"], "探针说离线照报")
+        self.assertEqual(patrol.revise_serial(f"5555.{huge}"), f"5555.{huge}")
+        self.assertEqual(patrol.serial_pair(f"127.0.0.1:{huge}"), {f"127.0.0.1:{huge}"})
+        with patch.object(patrol, "bluestacks_hyperv_serial", return_value="127.0.0.1:05565"):
+            self.assertEqual(patrol.adb_serial("bluestacks5-hyperv"), "127.0.0.1:5565")
+        self.assertEqual(patrol.port_number("６５５３５"), 65535)
+        for text in ("", "0", "65536", "²", "+1", " 1", huge):
+            with self.subTest(text=text):
+                self.assertIsNone(patrol.port_number(text))
+
+    def test_main_survives_superscript_serial(self):
+        healthy = {"state": "healthy", "webui": {"available": True}, "stalled_reasons": [],
+                   "emulator": {"online": True, "serial": "127.0.0.1:16448",
+                                "devices_found": [{"serial": "127.0.0.1:16448", "state": "device"}]}}
+        huge = "9" * 5000
+        for serial, expected in (("1644²", []), ("１６４４８", []), ("016448", []),
+                                 ("-1", []), ("0", []), ("70000", []), ("+16448", []),
+                                 (huge, []), (f"127.0.0.1:{huge}", []),
+                                 ("127.0.0.1:16480", ["alas:emulator_offline"])):
+            with self.subTest(serial=serial), TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "config").mkdir()
+                (root / "config" / "alas.json").write_text(
+                    json.dumps({"Alas": {"Emulator": {"Serial": serial}}}, ensure_ascii=False), encoding="utf-8")
+                posted, _ = self._run_main(root, [healthy], ["2026-11-23 20:15:00"])
+                self.assertEqual(posted, expected)
+                self.assertNotIn("ERROR", (root / "patrol.log").read_text(encoding="utf-8"))
+
     def test_bluestacks_hyperv_serial_reads_registry_and_conf_read_only(self):
         import sys
         import types

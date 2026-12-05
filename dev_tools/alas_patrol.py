@@ -353,17 +353,42 @@ def instance_serial(root: Path, instance: str) -> str | None:
     return serial.strip()
 
 
+def parse_decimal_int(text: str) -> int | None:
+    """只解析非负十进制数字串；非十进制或超过 Python int() 位数限制返回 None。"""
+    if not text.isdecimal():
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def port_number(text: str) -> int | None:
+    """端口文本 → 1~65535 的整数；全角数字、前导零照常认，认不了返回 None。
+
+    只认 str.isdecimal()（Unicode 十进制数字），并用 parse_decimal_int 拦截超长数字触发的
+    ValueError，避免整轮巡检崩掉（PX-2555）。
+    """
+    number = parse_decimal_int(text)
+    return number if number is not None and 0 < number < 65536 else None
+
+
 def revise_serial(serial: str) -> str:
-    """与 module/device/connection_attr.py 的 revise_serial 同规则：修正手填串口的常见笔误。"""
+    """与 module/device/connection_attr.py 的 revise_serial 同规则：修正手填串口的常见笔误。
+
+    数字判断统一走 parse_decimal_int，`1644²` 或超长数字等认不了的写法原样留给 adb_serial 回退（PX-2555）。
+    """
     serial = serial.strip().replace(" ", "")
     serial = serial.replace("。", ".").replace("，", ".").replace(",", ".").replace("：", ":")
     serial = serial.replace("127.0.0.1.", "127.0.0.1:")
     if "." in serial:
         left, _, right = serial.partition(".")
-        if left.isdigit() and right.isdigit() and 5500 < int(left) < 6000 and 16300 < int(right) < 20000:
+        left_num, right_num = parse_decimal_int(left), parse_decimal_int(right)
+        if left_num is not None and right_num is not None and 5500 < left_num < 6000 and 16300 < right_num < 20000:
             serial = right
-    if serial.isdigit() and 1000 < int(serial) < 65536:
-        serial = f"127.0.0.1:{serial}"
+    num = parse_decimal_int(serial)
+    if num is not None and 1000 < num < 65536:
+        serial = f"127.0.0.1:{num}"
     if "模拟" in serial:
         m = re.search(r"(127\.\d+\.\d+\.\d+:\d+)", serial)
         if m:
@@ -376,9 +401,11 @@ def serial_pair(serial: str) -> set[str]:
     """同 module/device/method/utils.py 的 get_serial_pair：127.0.0.1:5555+X 与 emulator-5554+X 是同一台设备。"""
     for prefix, offset in (("127.0.0.1:", 0), ("emulator-", 1)):
         rest = serial.removeprefix(prefix)
-        if rest != serial and rest.isdigit() and 0 <= int(rest) + offset - 5555 <= 64:
-            port = int(rest) + offset
-            return {f"127.0.0.1:{port}", f"emulator-{port - 1}"}
+        if rest != serial:
+            num = parse_decimal_int(rest)
+            if num is not None and 0 <= num + offset - 5555 <= 64:
+                port = num + offset
+                return {f"127.0.0.1:{port}", f"emulator-{port - 1}"}
     return {serial}
 
 
@@ -413,7 +440,7 @@ def bluestacks_hyperv_serial(selector: str) -> str | None:
             port = m.group(1)
     except (ImportError, OSError, ValueError):
         return None
-    return f"127.0.0.1:{port}" if port.isdigit() else None
+    return f"127.0.0.1:{port}"
 
 
 def adb_serial(serial: str) -> str | None:
@@ -423,12 +450,36 @@ def adb_serial(serial: str) -> str | None:
     """
     serial = revise_serial(serial)
     if "bluestacks4-hyperv" in serial or "bluestacks5-hyperv" in serial:
-        return bluestacks_hyperv_serial(serial)
+        resolved = bluestacks_hyperv_serial(serial)
+        return canonical_serial(resolved) if resolved else None
     if serial.startswith("wsa"):
         return "127.0.0.1:58526"
     if not serial or serial.lower() == "auto" or serial == "azurpilot_android" or "://" in serial:
         return None
-    return serial
+    return canonical_serial(serial)
+
+
+def canonical_serial(serial: str) -> str | None:
+    """把端口规范成 adb devices 的写法（ASCII 十进制、无前导零）；端口认不了返回 None 回退探针结果。
+
+    `127.0.0.1:１６４４８`、`127.0.0.1:016448` → `127.0.0.1:16448`；`127.0.0.1:1644²`、空端口、越界、
+    纯数字或带符号数字（如 `-1`、`0`、`70000`）→ None。
+    adb 列出的 serial 都是 ASCII，规范后还带非 ASCII 字符的也比对不上，同样回退（PX-2555）。
+    """
+    host, sep, port = serial.rpartition(":")
+    if sep:
+        number = port_number(port)
+        if not host or number is None:
+            return None
+        serial = f"{host}:{number}"
+    elif serial.startswith("emulator-"):
+        number = port_number(serial.removeprefix("emulator-"))
+        if number is None:
+            return None
+        serial = f"emulator-{number}"
+    elif serial.lstrip("+-").isdecimal():
+        return None
+    return serial if serial.isascii() else None
 
 
 def emulator_online(summary: dict[str, Any], serial: str | None) -> bool:
