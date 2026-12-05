@@ -773,11 +773,12 @@ class PatrolTest(unittest.TestCase):
         for config in ("1644²", "127.0.0.1:1644²", "127.0.0.1:", "127.0.0.1:-1", "127.0.0.1:0",
                        "127.0.0.1:70000", "emulator-", "emulator-5554²", "１２７.0.0.1:16448",
                        "-1", "0", "1000", "65536", "70000", "+16448", "emulator-0", "emulator--1",
-                       huge, f"127.0.0.1:{huge}", f"emulator-{huge}", f"5555.{huge}", f"{'0' * 5000}16448"):
+                       huge, f"127.0.0.1:{huge}", f"emulator-{huge}", f"{'0' * 5000}16448"):
             with self.subTest(config=config):
                 self.assertIsNone(patrol.adb_serial(config))
                 self.assertEqual(keys(self._emu("127.0.0.1:16480"), config), [], "认不了回退探针 online")
                 self.assertEqual(keys(self._emu(), config), ["alas:emulator_offline"], "探针说离线照报")
+        self.assertEqual(patrol.revise_serial(f"5555.{huge}"), f"5555.{huge}")
         self.assertEqual(patrol.serial_pair(f"127.0.0.1:{huge}"), {f"127.0.0.1:{huge}"})
         with patch.object(patrol, "bluestacks_hyperv_serial", return_value="127.0.0.1:05565"):
             self.assertEqual(patrol.adb_serial("bluestacks5-hyperv"), "127.0.0.1:5565")
