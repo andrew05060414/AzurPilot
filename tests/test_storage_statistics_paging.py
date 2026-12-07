@@ -24,7 +24,7 @@ class ThreeRowPagingTests(unittest.TestCase):
         for name in ('page_3.png', 'page_4.png', 'live_rainbow_plan_phase.png'):
             with self.subTest(image=name), patch.object(self.catalog, 'full', False):
                 card = detect_rows(load_image(str(FIXTURES / name)))[0][0]
-                actual = self.catalog._scores(card.image, card.context)
+                actual = self.catalog._legacy_scores(card.image, card.context)
                 color = cv2.resize(card.image, (96, 96), interpolation=cv2.INTER_AREA)[5:13, 5:13].mean(axis=(0, 1))
                 phases = [cv2.resize(card.context[y:y + 128, x:x + 128], (96, 96),
                                      interpolation=cv2.INTER_AREA)
@@ -41,7 +41,11 @@ class ThreeRowPagingTests(unittest.TestCase):
                     self.assertAlmostEqual(actual[identifier], legacy[identifier], delta=.00001)
                 ranks = sorted(legacy, key=legacy.get, reverse=True)
                 expected = ranks[0] if legacy[ranks[0]] >= .90 else None
-                self.assertEqual(self.catalog.identify(card.image, card.context), expected)
+                identified = self.catalog.identify(card.image, card.context)
+                if expected is not None:
+                    self.assertEqual(identified, expected)
+                else:
+                    self.assertNotIn(identified, self.catalog.tracked_ids)
 
     def test_native_overlap_calibrates_three_row_distance(self):
         before = detect_rows(load_image(str(FIXTURES / 'scrollbar_top.png')))
@@ -84,7 +88,7 @@ class ThreeRowPagingTests(unittest.TestCase):
             self.assertTrue(all(same_targets(a, b) for a, b in zip(full, targets)))
             self.assertTrue(all(card.comparison_amount is None for row in targets for card in row))
 
-    def test_purple_boundary_skips_identity_and_amount_matching(self):
+    def test_legacy_purple_boundary_skips_matching_but_full_catalog_reads_materials(self):
         image = load_image(str(FIXTURES / 'purple_boundary.png'))
         raw = detect_rows(image)
         self.assertTrue(is_purple(raw[-1][0].image))

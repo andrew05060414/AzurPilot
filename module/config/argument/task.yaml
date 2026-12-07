@@ -247,9 +247,6 @@ Reward:
     Research:
       - Scheduler
       - Research
-    StorageStatistics:
-      - Scheduler
-      - StorageStatistics
     Dorm:
       - Scheduler
       - Dorm
@@ -516,6 +513,9 @@ Tool:
   menu: collapse
   page: tool
   tasks:
+    StorageStatistics:
+      - Scheduler
+      - StorageStatistics
     FleetScan: []
     DockScan:
       - Dock

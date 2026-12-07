@@ -20,6 +20,7 @@ from module.storage.statistics_recognition import (StorageCard, StorageCatalog, 
     same_row, verify_targets)
 
 FIXTURES = Path(__file__).parent / 'fixtures/storage_statistics'
+TRACKED_IDS = {item['id'] for item in json.loads((FIXTURES / 'expected.json').read_text(encoding='utf-8'))}
 
 
 class RecognitionTests(unittest.TestCase):
@@ -30,8 +31,10 @@ class RecognitionTests(unittest.TestCase):
         cls.cases = json.loads((FIXTURES / 'expected.json').read_text(encoding='utf-8'))
         cls.material_cases = json.loads((FIXTURES / 'expected_materials.json').read_text(encoding='utf-8'))
 
-    def test_all_four_pages_have_only_the_25_marked_items(self):
+    def test_all_four_pages_preserve_the_25_tracked_items_in_full_catalog(self):
         pages = [recognize_rows(image, self.catalog) for image in self.images]
+        self.assertTrue(self.catalog.full)
+        self.assertGreater(sum(card.identifier is not None for rows in pages for row in rows for card in row), 25)
         expected = {(case['page'], case['row'], case['column']): case for case in self.cases}
         extra = {(case['page'], case['row'], case['column']): case for case in self.material_cases}
         self.assertEqual(len(expected), 25)
@@ -41,8 +44,11 @@ class RecognitionTests(unittest.TestCase):
                 for column, card in enumerate(cards):
                     case = expected.get((page, row, column)) or extra.get((page, row, column))
                     with self.subTest(page=page, row=row, column=column):
-                        self.assertEqual(card.identifier, case['id'] if case else None)
-                        self.assertEqual(card.amount, case['amount'] if case else None)
+                        if case:
+                            self.assertEqual(card.identifier, case['id'])
+                            self.assertEqual(card.amount, case['amount'])
+                        else:
+                            self.assertNotIn(card.identifier, self.catalog.tracked_ids)
 
     def test_material_rectangle_accepts_subpixel_border_and_rejects_outer_glow(self):
         self.assertTrue(_is_material_rectangle(129, 130))
@@ -419,12 +425,15 @@ class FrameTimer:
 
 class InventoryDevice:
     """按真实滚动条几何生成完整材料列表截图，记录所有操作。"""
+    # 此夹具只实现截图和分页手势，不提供本机连续采集通道。
+    serial = 'inventory-fixture'
+    is_over_http = True
     def __init__(self):
         images = [load_image(str(FIXTURES / f'page_{n}.png')) for n in range(1, 5)]
         strips = []
         for image in images:
             for row in detect_rows(image):
-                y = row[0].area[1] - 6
+                y = row[0].area[1] - 21
                 strips.append(image[y:y + 178, 130:1235])
         self.content = np.concatenate(strips)
         self.base = images[0]
@@ -458,7 +467,7 @@ class InventoryDevice:
 
 
 class ObstructedInventoryDevice(InventoryDevice):
-    """特定滚动位置的第一格被遮挡，上下微调后才出现完整边框。"""
+    """特定滚动位置第一帧被短暂遮挡，下一帧边框恢复。"""
     def screenshot(self):
         image = super().screenshot()
         if .20 < self.position < .29:
@@ -666,12 +675,12 @@ class TaskTests(unittest.TestCase):
         self.task.loop = frames
         with patch.object(self.module, 'recognize_rows', wraps=recognize_rows) as reader, \
              patch.object(self.module, 'verify_targets') as verifier:
-            with self.assertRaisesRegex(StorageStatisticsError, '滚动条未到达指定三行位置'):
+            with self.assertRaisesRegex(StorageStatisticsError, '同页核对期间滚动条位置变化'):
                 self.task.run()
         reader.assert_called_once()
         verifier.assert_not_called()
         self.assertFalse(self.path.exists())
-        self.assertEqual(len(self.task.device.swipes), 6)
+        self.assertEqual(len(self.task.device.swipes), 3)
         self.task.device.click_record_clear.assert_not_called()
 
     def test_adb_scan_avoids_drag_fallback_clicks_and_preserves_all_items(self):
@@ -682,7 +691,7 @@ class TaskTests(unittest.TestCase):
         snapshot = latest_snapshot('test', database=self.path)
         self._assert_expected_snapshot(snapshot)
 
-    def test_pages_use_only_the_scrollbar_and_preserve_all_items(self):
+    def test_pages_use_only_the_scrollbar_after_calibration_and_preserve_all_items(self):
         self.task.device = ObstructedInventoryDevice()
         self.task.run()
         snapshot = latest_snapshot('test', database=self.path)
@@ -721,13 +730,12 @@ class TaskTests(unittest.TestCase):
 
     def test_single_page_with_full_scroll_handle_is_complete(self):
         device = self.task.device
-        top_padding = np.full((15, device.content.shape[1], 3), (32, 36, 50), dtype=np.uint8)
-        bottom_padding = np.full((23, device.content.shape[1], 3), (32, 36, 50), dtype=np.uint8)
-        device.content = np.concatenate([top_padding, device.content[:534], bottom_padding])
+        padding = np.full((38, device.content.shape[1], 3), (32, 36, 50), dtype=np.uint8)
+        device.content = np.concatenate([device.content[:534], padding])
         device.length = 496
         self.task.run()
         snapshot = latest_snapshot('test', database=self.path)
-        quantities = {item['id']: item['amount'] for item in snapshot['items']}
+        quantities = {item['id']: item['amount'] for item in snapshot['items'] if item['id'] in TRACKED_IDS}
         self.assertEqual(quantities['PrototypeGearPartsT5'], 153)
         self.assertIsNone(quantities['CognitiveChips'])
         self.assertEqual(snapshot['pages'], 1)

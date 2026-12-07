@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 import module.logger as logging_module
 from module.mcp.tools import Tools
+from module.api.runtime_service import RuntimeService
+from module.runtime.process_manager import ProcessManager
 
 
 class InstanceLogPathTests(unittest.TestCase):

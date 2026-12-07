@@ -40,6 +40,7 @@ class StorageScheduleTests(unittest.TestCase):
         self.task._storage_enter_material = Mock()
         self.task._scan_pass = Mock(return_value=SimpleNamespace(rows=[], pages=10))
         self.task.device = SimpleNamespace(serial='127.0.0.1:5555', is_over_http=True)
+        self.task._supports_continuous_capture = Mock(return_value=False)
 
     def test_default_and_custom_days_schedule_from_successful_completion(self):
         for days in (7, 1, 14, 3650):
