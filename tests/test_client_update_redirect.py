@@ -18,6 +18,7 @@ from module.base.timer import Timer
 from module.base.utils import load_image
 from module.config.config import TaskEnd
 from module.device.device import Device
+from module.device.method.adb import Adb
 from module.exception import (
     ChannelAccountLoginRequiredError,
     GameClientUpdateRequiredError,
@@ -321,6 +322,173 @@ class ClientUpdateLoginFlowTests(unittest.TestCase):
                     device._stuck_image_timer = Timer(30, count=0)
                     with self.assertRaises(GameNotRunningError):
                         login.handle_app_login()
+
+    def test_stale_game_frame_timeout_on_browser_redirect_enters_confirmation_f1(self):
+        """F1 回归：点击更新后旧游戏画面静止超时且切到 Chromium 时，转入多帧确认并抛出强更停机异常。"""
+        login = make_login_handler(login_wait_timeout=1)
+        update_image = build_login_update_image()
+        last_game_frame = np.full((720, 1280, 3), 60, dtype=np.uint8)
+        browser_image = np.full((720, 1280, 3), 240, dtype=np.uint8)
+        clock = [100.0]
+        frame = [0]
+        device = make_device_with_stuck_checks(
+            package=GAME_PACKAGE,
+            current_package_fn=lambda: GAME_PACKAGE if frame[0] < 4 else 'com.android.chromium',
+        )
+        login.device = device
+
+        def screenshot():
+            frame[0] += 1
+            clock[0] += 1.1
+            if frame[0] > 15:
+                self.fail('旧游戏画面静止触发外跳后未在确认窗口结束时抛出 GameClientUpdateRequiredError')
+            if frame[0] == 1:
+                device.image = update_image.copy()
+            elif frame[0] <= 4:
+                device.image = last_game_frame.copy()
+            else:
+                device.image = browser_image.copy()
+            device.stuck_record_check()
+            device._check_image_stuck()
+            return device.image
+
+        device.screenshot = screenshot
+        with patch('module.base.timer.time', side_effect=lambda: clock[0]):
+            device.stuck_timer = Timer(60, count=60).start()
+            device.stuck_timer_long = Timer(195, count=195).start()
+            device._stuck_image_timer = Timer(30, count=0)
+            with self.assertRaises(GameClientUpdateRequiredError) as ctx:
+                login.handle_app_login()
+
+        self.assertEqual(ctx.exception.package, 'com.android.chromium')
+        self.assertEqual(device.click.call_args_list, [call(LOGIN_GAME_UPDATE)])
+        # 必须走过多帧确认（至少在首帧发现外跳的第 4 帧之后）才抛出
+        self.assertGreater(frame[0], 4)
+
+    def test_stale_game_frame_timeout_on_transient_browser_then_return_to_game_recovers_f1(self):
+        """F1 边界：截图静止超时瞬间仅出现 1 帧浏览器，随后回到游戏继续登录不误报强更。"""
+        login = make_login_handler(login_wait_timeout=1)
+        update_image = build_login_update_image()
+        last_game_frame = np.full((720, 1280, 3), 60, dtype=np.uint8)
+        login_image = load_image(LOGIN_CHECK.file)
+        main_image = load_image(page_main.check_button.file)
+        clock = [100.0]
+        frame = [0]
+        device = make_device_with_stuck_checks(
+            package=GAME_PACKAGE,
+            current_package_fn=lambda: 'com.android.chromium' if frame[0] == 4 else GAME_PACKAGE,
+        )
+        login.device = device
+
+        def screenshot():
+            frame[0] += 1
+            clock[0] += 1.1
+            if frame[0] > 20:
+                self.fail('瞬时浏览器过渡帧返回游戏后未正常登录至主界面')
+            if frame[0] == 1:
+                device.image = update_image.copy()
+            elif frame[0] <= 4:
+                device.image = last_game_frame.copy()
+            elif frame[0] == 5:
+                device.image = login_image.copy()
+            else:
+                # LoginWaitTimeout=1 下模拟主界面正常动画变化，避免静态夹具先触发 GameStuckError
+                animated_main = main_image.copy()
+                animated_main[0:64, 0:64] = (frame[0] * 37) % 255
+                device.image = animated_main
+            device.stuck_record_check()
+            device._check_image_stuck()
+            return device.image
+
+        device.screenshot = screenshot
+        with patch('module.base.timer.time', side_effect=lambda: clock[0]):
+            device.stuck_timer = Timer(60, count=60).start()
+            device.stuck_timer_long = Timer(195, count=195).start()
+            device._stuck_image_timer = Timer(30, count=0)
+            login.handle_app_login()
+
+        self.assertEqual(
+            device.click.call_args_list,
+            [call(LOGIN_GAME_UPDATE), call(LOGIN_CHECK)],
+        )
+
+    def test_hot_update_adb_focus_null_treated_as_empty_sample_f2(self):
+        """F2 回归：热更新期间 ADB 返回 mCurrentFocus=null 且重试耗尽时，视为无结果采样不中断登录。"""
+        login = make_login_handler()
+        update_image = build_login_update_image()
+        hot_update_image = np.full((720, 1280, 3), 60, dtype=np.uint8)
+        login_image = load_image(LOGIN_CHECK.file)
+        main_image = load_image(page_main.check_button.file)
+        clock = [100.0]
+        device = login.device
+
+        def shell(command):
+            if device.screenshot.call_count == 2:
+                return 'mCurrentFocus=null' if command[1] == 'window' else ''
+            return f'mCurrentFocus=Window{{123abc u0 {GAME_PACKAGE}/.MainActivity}}'
+
+        device.adb_shell = Mock(side_effect=shell)
+        device.app_current = lambda: Adb.app_current_adb(device)
+
+        def screenshot():
+            count = device.screenshot.call_count
+            clock[0] += 1.1
+            if count > 18:
+                self.fail('热更新期间单次前台查询失败后未正常完成登录')
+            if count == 1:
+                device.image = update_image.copy()
+            elif count == 2:
+                device.image = hot_update_image.copy()
+            elif count == 3:
+                device.image = login_image.copy()
+            else:
+                device.image = main_image.copy()
+
+        device.screenshot.side_effect = screenshot
+        with (
+            patch('module.base.timer.time', side_effect=lambda: clock[0]),
+            patch('module.device.method.retry.time.sleep'),
+        ):
+            self.assertTrue(login._handle_app_login())
+
+        self.assertEqual(
+            device.click.call_args_list,
+            [call(LOGIN_GAME_UPDATE), call(LOGIN_CHECK)],
+        )
+
+    def test_stale_timeout_with_app_current_failure_still_raises_game_not_running_f2(self):
+        """F2 边界：截图静止已触发 GameNotRunningError 且前台查询失败时，不吞掉原异常。"""
+        login = make_login_handler(login_wait_timeout=1)
+        update_image = build_login_update_image()
+        last_game_frame = np.full((720, 1280, 3), 60, dtype=np.uint8)
+        clock = [100.0]
+        frame = [0]
+
+        def current_pkg():
+            if frame[0] >= 4:
+                raise RequestHumanTakeover('app_current_adb() 重试失败')
+            return GAME_PACKAGE
+
+        device = make_device_with_stuck_checks(package=GAME_PACKAGE)
+        device.app_current = Mock(side_effect=current_pkg)
+        device.app_is_running = Mock(side_effect=lambda: frame[0] < 4)
+        login.device = device
+
+        def screenshot():
+            frame[0] += 1
+            clock[0] += 1.1
+            device.image = update_image.copy() if frame[0] == 1 else last_game_frame.copy()
+            device.stuck_record_check()
+            device._check_image_stuck()
+            return device.image
+
+        device.screenshot = screenshot
+        with patch('module.base.timer.time', side_effect=lambda: clock[0]):
+            device.stuck_timer = Timer(60, count=60).start()
+            device.stuck_timer_long = Timer(195, count=195).start()
+            device._stuck_image_timer = Timer(30, count=0)
+            with self.assertRaises(GameNotRunningError):
+                login.handle_app_login()
 
 
 class SchedulerClientUpdateHandlingTests(unittest.TestCase):
