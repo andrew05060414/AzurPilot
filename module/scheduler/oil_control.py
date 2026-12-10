@@ -158,7 +158,10 @@ class NativeOilControl:
         stop = self.runtime.script.stop_event
         if stop is not None and stop.is_set():
             return original
-        if getattr(self.runtime.script, '_account_login_required', False):
+        if (
+            getattr(self.runtime.script, '_account_login_required', False) is True
+            or getattr(self.runtime.script, '_client_update_required', False) is True
+        ):
             return None
         if original == 'Restart' or self.recovery_due():
             return 'Restart'
@@ -174,7 +177,10 @@ class NativeOilControl:
         if self.active or self.check_pending:
             if self.observe_pending or not self.active:
                 if not self.perform('observe'):
-                    if getattr(self.runtime.script, '_account_login_required', False):
+                    if (
+                        getattr(self.runtime.script, '_account_login_required', False) is True
+                        or getattr(self.runtime.script, '_client_update_required', False) is True
+                    ):
                         return None
                     self.abort('无法可靠识别石油')
                     return self.available_original(original)
@@ -204,7 +210,10 @@ class NativeOilControl:
                 return task
             previous = self.oil
             if self.buy_attempts >= 3 or not self.perform('buy') or self.result >= previous:
-                if getattr(self.runtime.script, '_account_login_required', False):
+                if (
+                    getattr(self.runtime.script, '_account_login_required', False) is True
+                    or getattr(self.runtime.script, '_client_update_required', False) is True
+                ):
                     return None
                 self.abort('后宅购粮未能有效清理石油')
                 return self.available_original(original)

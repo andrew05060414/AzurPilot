@@ -8,8 +8,8 @@ from module.config.time_source import now
 from module.device.control import control_interval
 from module.equipment.fleet_rotation import FleetRotationEquipment
 from module.exception import (
-    ChannelAccountLoginRequiredError, FleetManagementError, GameStuckError, GameTooManyClickError,
-    RequestHumanTakeover,
+    ChannelAccountLoginRequiredError, FleetManagementError, GameClientUpdateRequiredError,
+    GameStuckError, GameTooManyClickError, RequestHumanTakeover,
 )
 from module.logger import logger
 from module.retire.fleet_management import FleetManagement
@@ -360,7 +360,7 @@ def preflight_rotation(runner, battle, mode):
         if checked_this_round and not goals(config):
             mark_checked(config, context)
         return visited
-    except ChannelAccountLoginRequiredError:
+    except (ChannelAccountLoginRequiredError, GameClientUpdateRequiredError):
         raise
     except (GameStuckError, GameTooManyClickError, RequestHumanTakeover) as exc:
         changed = {number: {1: None} for target, progress in states.items() if isinstance(progress, dict)
