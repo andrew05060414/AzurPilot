@@ -1339,6 +1339,51 @@ class PatrolTest(unittest.TestCase):
             self.assertEqual(posted, [])
             self.assertEqual(data["instances"]["alas"]["open"], {})
 
+    def test_px2945_qa001_daily_summary_logs_do_not_break_or_extend_maintenance_wait(self):
+        """QA-001：维护等待期间独立 [日报] 线程写日志（含折行与推送成功）不打断抑制，也不延长重试截止时间。"""
+        base = self.PX2944_MAINTENANCE + [
+            '2026-12-10 00:26:53.487 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（maintenance）。',
+            "2026-12-10 00:26:53.489 | INFO | 服务器检查器将在 600s 后重试。",
+        ]
+        # 实机格式 3 行日报日志（含折行续行）
+        daily_unconfigured = base + [
+            "2026-12-10 00:30:00.195 | INFO | [日报] 已到达 cn:2026-12-10:2000 触发时间，开始生成每日总结",
+            "         （独立后台线程执行）",
+            "2026-12-10 00:30:00.335 | INFO | [日报] 开始处理 cn:2026-12-10:2000",
+            "2026-12-10 00:30:00.361 | WARNING | [日报] OnePush 配置不可用，本期日报未发送",
+        ]
+        # 开启 OnePush 推送成功的日报日志序列
+        daily_sent = base + [
+            "2026-12-10 00:30:00.195 | INFO | [日报] 已到达 cn:2026-12-10:2000 触发时间，开始生成每日总结",
+            "2026-12-10 00:30:08.505 | INFO | [日报] 发送 OnePush（第 1 次）",
+            "2026-12-10 00:30:09.100 | INFO | 推送通知成功",
+            "2026-12-10 00:30:09.102 | INFO | [日报] 每日总结推送成功",
+        ]
+        now_in_window = datetime(2026, 12, 10, 0, 32, 0)
+        for lines in (daily_unconfigured, daily_sent):
+            self.assertEqual(patrol.server_maintenance_wait(lines, now_in_window),
+                             (datetime(2026, 12, 10, 0, 26, 53), 600, "maintenance"))
+            for state in ("stalled", "degraded"):
+                for reasons in (["task_error"], ["task_error", "heartbeat_expired"]):
+                    with self.subTest(state=state, reasons=reasons, n=len(lines)), patch.object(patrol, "log"):
+                        summary = {"state": state, "stalled_reasons": reasons,
+                                   "webui": {"available": True}, "emulator": {"online": True}}
+                        self.assertEqual(patrol.alas_findings(summary, lines, now_in_window), [])
+
+        # 即使最近一条 [日报] 日志距 now 不足 300s，只要距离重试行超过 600s + 300s（900s），抑制必须失活
+        late_daily = base + [
+            "2026-12-10 00:40:00.195 | INFO | [日报] 已到达 cn:2026-12-10:2000 触发时间，开始生成每日总结",
+            "2026-12-10 00:40:00.361 | WARNING | [日报] OnePush 配置不可用，本期日报未发送",
+        ]
+        at_limit = datetime(2026, 12, 10, 0, 41, 53)
+        past_limit = datetime(2026, 12, 10, 0, 41, 54)
+        self.assertIsNotNone(patrol.server_maintenance_wait(late_daily, at_limit))
+        self.assertIsNone(patrol.server_maintenance_wait(late_daily, past_limit))
+        summary = {"state": "stalled", "stalled_reasons": ["task_error", "heartbeat_expired"],
+                   "webui": {"available": True}, "emulator": {"online": True}}
+        self.assertEqual([f["key"] for f in patrol.alas_findings(summary, late_daily, past_limit)],
+                         ["alas:stalled:heartbeat_expired,task_error"])
+
 
 if __name__ == "__main__":
     unittest.main()

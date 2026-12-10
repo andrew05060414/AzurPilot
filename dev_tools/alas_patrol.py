@@ -119,7 +119,13 @@ SERVER_UNAVAILABLE_RE = re.compile(
 SERVER_AVAILABLE_RE = re.compile(r'\[服务器检查\] 服务器 "[^"\r\n]+" 可用（[^）\r\n]+）。')
 SERVER_RETRY_RE = re.compile(r"服务器检查器将在 (\d+)s 后重试。")
 SERVER_RECOVERED = "[AzurPilot] 服务器或网络已恢复。重启游戏客户端"
-SERVER_WAIT_IGNORED_MARKERS = ("网络时间已校准:", "NTP 校时失败，", "NTP 后台线程启动失败，")
+SERVER_WAIT_IGNORED_MARKERS = (
+    "网络时间已校准:",
+    "NTP 校时失败，",
+    "NTP 后台线程启动失败，",
+    "[日报]",
+    "| INFO | 推送通知成功",
+)
 SERVER_WAIT_GRACE = timedelta(seconds=300)
 SERVER_RETRY_MAX_SECONDS = 3600
 SERVER_MAINTENANCE_SUPPRESSED_REASONS = frozenset({"heartbeat_expired", "task_error"})
@@ -215,7 +221,7 @@ def server_maintenance_wait(log_lines: list[str], now: datetime) -> tuple[dateti
     """实例当前是否处于合法且未超时的服务器维护等待期，返回 (重试日志时间, 退避秒数, 状态)。
 
     仅当日志尾部停在配对的「[服务器检查] 服务器 "..." 暂不可用（...）。」与
-    「服务器检查器将在 <N>s 后重试。」（中间或之后允许空行及 NTP 校时等非状态辅助行），
+    「服务器检查器将在 <N>s 后重试。」（中间或之后允许空行及 NTP 校时、[日报] 后台线程等非状态辅助行），
     之后未出现恢复信号、新调度/任务活动、手动停止或其它实质日志，且距离重试日志时间戳
     尚未超过 N + SERVER_WAIT_GRACE（300s）时才判定生效。
     """
@@ -233,7 +239,8 @@ def server_maintenance_wait(log_lines: list[str], now: datetime) -> tuple[dateti
         if not ts_match:
             pending_continuation = True
             continue
-        if any(marker in line for marker in SERVER_WAIT_IGNORED_MARKERS):
+        if ("| ERROR |" not in line and "| CRITICAL |" not in line
+                and any(marker in line for marker in SERVER_WAIT_IGNORED_MARKERS)):
             pending_continuation = False
             continue
         if pending_continuation:
