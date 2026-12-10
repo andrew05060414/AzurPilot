@@ -111,6 +111,18 @@ SCHEDULER_ACTIVE_MARKERS = (SCHEDULER_STARTED, TASK_STARTED, "<<< 应用重启 >
 WORKER_START_BANNER = "START"
 # process_manager._run_process() 在 worker 正常结束时写的标记（如 `[alas] exited. Reason: Finish`）。
 WORKER_FINISHED = "exited. Reason: Finish"
+# ServerChecker 维护等待识别（PX-2945）：参考 module/server_checker.py 与 alas.py:3091-3097。
+# 仅在尾部停在配对的「暂不可用 + 将在 <N>s 后重试」且未超 N + 300s 时抑制 heartbeat_expired 与进入前遗留的 task_error。
+SERVER_UNAVAILABLE_RE = re.compile(
+    r'\[服务器检查\] 服务器 "[^"\r\n]+" 暂不可用（(?:游戏网关 )?(?P<status>maintenance|unopened|unknown)）。'
+)
+SERVER_AVAILABLE_RE = re.compile(r'\[服务器检查\] 服务器 "[^"\r\n]+" 可用（[^）\r\n]+）。')
+SERVER_RETRY_RE = re.compile(r"服务器检查器将在 (\d+)s 后重试。")
+SERVER_RECOVERED = "[AzurPilot] 服务器或网络已恢复。重启游戏客户端"
+SERVER_WAIT_IGNORED_MARKERS = ("网络时间已校准:", "NTP 校时失败，", "NTP 后台线程启动失败，")
+SERVER_WAIT_GRACE = timedelta(seconds=300)
+SERVER_RETRY_MAX_SECONDS = 3600
+SERVER_MAINTENANCE_SUPPRESSED_REASONS = frozenset({"heartbeat_expired", "task_error"})
 # 实例日志 / 归档：2026-11-30_alas.txt、bak/2026-11-30_alas.zip、bak/2026-11-24~2026-11-30_alas.tar.bz2
 INSTANCE_LOG_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:~(\d{4}-\d{2}-\d{2}))?_(.+?)(\.txt|\.zip|\.tar\.\w+)$")
 
@@ -197,6 +209,59 @@ def is_worker_start(line: str) -> bool:
 def is_scheduler_activity(line: str) -> bool:
     return (is_worker_start(line) or WAIT_RE.search(line) is not None
             or any(marker in line for marker in SCHEDULER_ACTIVE_MARKERS))
+
+
+def server_maintenance_wait(log_lines: list[str], now: datetime) -> tuple[datetime, int, str] | None:
+    """实例当前是否处于合法且未超时的服务器维护等待期，返回 (重试日志时间, 退避秒数, 状态)。
+
+    仅当日志尾部停在配对的「[服务器检查] 服务器 "..." 暂不可用（...）。」与
+    「服务器检查器将在 <N>s 后重试。」（中间或之后允许空行及 NTP 校时等非状态辅助行），
+    之后未出现恢复信号、新调度/任务活动、手动停止或其它实质日志，且距离重试日志时间戳
+    尚未超过 N + SERVER_WAIT_GRACE（300s）时才判定生效。
+    """
+    retry_ts: datetime | None = None
+    retry_seconds: int | None = None
+    pending_continuation = False
+    for line in reversed(log_lines):
+        if not line.strip():
+            continue
+        if (is_scheduler_activity(line) or SERVER_RECOVERED in line or WORKER_FINISHED in line
+                or any(marker in line for marker in MANUAL_STOP_MARKERS)
+                or SERVER_AVAILABLE_RE.search(line) is not None):
+            return None
+        ts_match = LINE_TS_RE.match(line)
+        if not ts_match:
+            pending_continuation = True
+            continue
+        if any(marker in line for marker in SERVER_WAIT_IGNORED_MARKERS):
+            pending_continuation = False
+            continue
+        if pending_continuation:
+            return None
+        line_ts = parse_log_time(ts_match.group(1))
+        if line_ts is None:
+            return None
+        if retry_ts is None:
+            retry_match = SERVER_RETRY_RE.search(line)
+            if not retry_match:
+                return None
+            seconds = parse_decimal_int(retry_match.group(1))
+            if seconds is None or not 0 < seconds <= SERVER_RETRY_MAX_SECONDS:
+                return None
+            retry_ts, retry_seconds = line_ts, seconds
+            continue
+        unavail_match = SERVER_UNAVAILABLE_RE.search(line)
+        if not unavail_match:
+            return None
+        if abs(retry_ts - line_ts) > timedelta(seconds=60):
+            return None
+        assert retry_seconds is not None
+        if retry_ts > now + timedelta(minutes=1):
+            return None
+        if now - retry_ts <= timedelta(seconds=retry_seconds) + SERVER_WAIT_GRACE:
+            return retry_ts, retry_seconds, unavail_match.group("status")
+        return None
+    return None
 
 
 def strip_finished_standalone_tasks(log_lines: list[str]) -> list[str]:
@@ -509,6 +574,7 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
     emu_ok = emulator_online(summary, serial)
     target, emulator_closed = scheduler_wait(lines)
     manual_stop, stop_closed_emulator = manual_stop_state(lines)
+    maintenance_wait = server_maintenance_wait(lines, now)
     # 手动停止后调度器不会再按计划拉起模拟器，等待期间关掉的模拟器也一直算预期关闭。
     stop_closed_emulator = manual_stop and (stop_closed_emulator or emulator_closed)
     expected_offline = (emulator_closed and target is not None and target > now) or stop_closed_emulator
@@ -521,6 +587,17 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
         # 停止后日志不再更新，心跳会先过期、旧日志归档后还会变成缺失，两种都是预期（QA-002）。
         log("ALAS 已通过 WebUI 手动停止，不告警心跳：" + ",".join(hidden))
         reasons = [reason for reason in reasons if reason not in WEBUI_DERIVED_REASONS]
+    maintenance_hidden = (
+        [reason for reason in reasons if reason in SERVER_MAINTENANCE_SUPPRESSED_REASONS]
+        if maintenance_wait is not None else []
+    )
+    if maintenance_hidden:
+        retry_ts, retry_seconds, status = maintenance_wait
+        log(
+            f"ALAS 正在等待服务器维护结束（状态={status}，{retry_ts:%H:%M:%S} 计划 {retry_seconds}s 后重试），"
+            f"不告警：{','.join(maintenance_hidden)}"
+        )
+        reasons = [reason for reason in reasons if reason not in SERVER_MAINTENANCE_SUPPRESSED_REASONS]
     if stop_closed_emulator and not emu_ok:
         log("ALAS 手动停止时已关闭模拟器，不告警模拟器掉线")
     # WebUI 离线只隐藏衍生原因，不能让同一个故障换指纹绕过冷却。
@@ -824,20 +901,27 @@ def cooldown_sticky(record: dict[str, Any], now: datetime) -> bool:
 
 
 def unobserved_keys(summary: dict[str, Any], serial: str | None, records: dict[str, Any],
-                    alerts: list[dict[str, Any]]) -> frozenset[str]:
+                    alerts: list[dict[str, Any]], maintenance_waiting: bool = False) -> frozenset[str]:
     """本轮看不到真实状态的实例级告警 key：这些记录不计恢复，免得清掉后对同一件事重发。
 
     - 模拟器不在线却没报 emulator_offline：合法关模拟器等待中，或 WebUI 离线时被抑制。
     - WebUI 离线：带心跳原因的 alas:stalled:* 记录（含 heartbeat_expired,task_error 这类组合 key）冻结，
       等 WebUI 恢复后再按真实心跳决定是恢复还是继续冷却。
+    - 服务器维护等待：带 heartbeat_expired / task_error 的 alas:stalled:* 记录冻结，
+      避免维护等待期间把仍在冷却中的旧故障清掉而在开服后立刻重发。
     """
     keys = set()
     if not emulator_online(summary, serial) and all(a["key"] != "alas:emulator_offline" for a in alerts):
         keys.add("alas:emulator_offline")
+    frozen_reasons: set[str] = set()
     if not (summary.get("webui") or {}).get("available", True):
+        frozen_reasons.update(WEBUI_DERIVED_REASONS)
+    if maintenance_waiting:
+        frozen_reasons.update(SERVER_MAINTENANCE_SUPPRESSED_REASONS)
+    if frozen_reasons:
         for record in records.values():
             key = record.get("key", "")
-            if key.startswith("alas:stalled:") and WEBUI_DERIVED_REASONS & set(key.split(":", 2)[2].split(",")):
+            if key.startswith("alas:stalled:") and frozen_reasons & set(key.split(":", 2)[2].split(",")):
                 keys.add(key)
     return frozenset(keys)
 
@@ -943,6 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
         prepare_state(state, args.legacy_state_instance)
         instance_state = state["instances"].setdefault(args.instance, {})
         webui_ok = (summary.get("webui") or {}).get("available", True)
+        maintenance_waiting = server_maintenance_wait(lines, now) is not None
         instance_alerts = []
         host_alerts = maa_findings(maa_log, now)
         for alert in alas_findings(summary, lines, now, serial):
@@ -954,7 +1039,8 @@ def main(argv: list[str] | None = None) -> int:
                 alert["instance"] = args.instance
                 alert["fingerprint"] = instance_fingerprint(args.instance, alert["key"])
                 instance_alerts.append(alert)
-        unobserved = unobserved_keys(summary, serial, instance_state.get("open", {}), instance_alerts)
+        unobserved = unobserved_keys(summary, serial, instance_state.get("open", {}), instance_alerts,
+                                     maintenance_waiting=maintenance_waiting)
         save = not args.dry_run
         if save:
             state_path.parent.mkdir(parents=True, exist_ok=True)
