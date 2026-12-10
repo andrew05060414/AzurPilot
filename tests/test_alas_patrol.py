@@ -1137,6 +1137,253 @@ class PatrolTest(unittest.TestCase):
                 self.assertNotIn("text", run.call_args.kwargs)
                 self.assertNotIn("encoding", run.call_args.kwargs)
 
+    # ------------------------------------------------------------ PX-2945 服务器维护等待
+    PX2944_MAINTENANCE = [
+        "2026-12-09 21:00:10.801 | WARNING | [处理器-热更新] 账号已登出，可能是因为服务器维护或另一个登录将账号踢下线",
+        "2026-12-09 21:00:38.819 | WARNING | [AzurPilot] GameStuckError: 1/10",
+        "2026-12-09 21:00:48.900 | INFO | [AzurPilot] 调度器: 开始任务 `Restart`",
+        "2026-12-09 21:01:55.198 | INFO | [登录] 登录成功",
+        "2026-12-09 21:06:09.251 | ERROR | [错误] 游戏状态无法推进",
+        "异常：GameTooManyClickError: [设备-点击] 按钮点击次数过多: LOGIN_CHECK",
+        "2026-12-09 21:06:18.022 | WARNING | [AzurPilot] GameStuckError: 2/10",
+        "2026-12-09 21:06:28.160 | INFO | [AzurPilot] 调度器: 结束任务 `Restart`",
+        "2026-12-09 21:06:28.163 | INFO | [AzurPilot] 任务 `Restart` 遇到可恢复错误，不计入失败限制",
+        '2026-12-09 21:06:29.203 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（maintenance）。',
+        "2026-12-09 21:06:29.206 | INFO | 服务器检查器将在 120s 后重试。",
+        '2026-12-09 21:08:30.203 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（maintenance）。',
+        "2026-12-09 21:08:30.206 | INFO | 服务器检查器将在 240s 后重试。",
+        '2026-12-09 21:12:31.374 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（maintenance）。',
+        "2026-12-09 21:12:31.376 | INFO | 服务器检查器将在 360s 后重试。",
+        "2026-12-09 21:13:27.472 | INFO | 网络时间已校准: ntp.aliyun.com, offset=0.041s",
+        '2026-12-09 21:18:32.387 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（maintenance）。',
+        "2026-12-09 21:18:32.390 | INFO | 服务器检查器将在 480s 后重试。",
+    ]
+
+    def test_px2944_server_maintenance_wait_suppresses_task_error_and_heartbeat(self):
+        # 274s 后（仅 task_error）与 417s 后（task_error + heartbeat_expired）均不告警
+        t_274s = datetime(2026, 12, 9, 21, 23, 6)
+        t_417s = datetime(2026, 12, 9, 21, 25, 29)
+        only_error = {"state": "stalled", "stalled_reasons": ["task_error"],
+                      "webui": {"available": True}, "emulator": {"online": True}}
+        both = {**only_error, "stalled_reasons": ["task_error", "heartbeat_expired"]}
+
+        self.assertEqual(patrol.server_maintenance_wait(self.PX2944_MAINTENANCE, t_274s),
+                         (datetime(2026, 12, 9, 21, 18, 32), 480, "maintenance"))
+        for now, summary, expected_reason in (
+            (t_274s, only_error, "task_error"),
+            (t_417s, both, "heartbeat_expired,task_error"),
+        ):
+            with self.subTest(now=now), patch.object(patrol, "log") as mock_log:
+                self.assertEqual(patrol.alas_findings(summary, self.PX2944_MAINTENANCE, now), [])
+                self.assertTrue(
+                    any("ALAS 正在等待服务器维护结束" in call.args[0] and expected_reason in call.args[0]
+                        for call in mock_log.call_args_list)
+                )
+
+        # 穿插在维护行之间或之后的 NTP 校时辅助行（含折行续行）不影响识别
+        with_aux_after = self.PX2944_MAINTENANCE + [
+            "2026-12-09 21:20:00.100 | INFO | 网络时间已校准: ntp.aliyun.com, offset=0.032s",
+            "2026-12-09 21:21:00.100 | WARNING | NTP 校时失败，继续使用上次校准结果（未阻塞调度）: ntp.aliyun.com:",
+            "         timed out",
+            "",
+        ]
+        with_aux_between = self.PX2944_MAINTENANCE[:-1] + [
+            "2026-12-09 21:18:32.388 | INFO | 网络时间已校准: ntp.aliyun.com, offset=0.030s",
+            self.PX2944_MAINTENANCE[-1],
+        ]
+        for variant in (with_aux_after, with_aux_between):
+            with patch.object(patrol, "log"):
+                self.assertEqual(patrol.alas_findings(both, variant, t_417s), [])
+
+        # 端到端 main 回放：两轮均不建票且不写脏告警记录
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "log").mkdir()
+            (root / "log" / "2026-12-09_alas.txt").write_text(
+                "\n".join(self.PX2944_MAINTENANCE) + "\n", encoding="utf-8"
+            )
+            posted, data = self._run_main(
+                root, [only_error, both], ["2026-12-09 21:23:06", "2026-12-09 21:25:29"]
+            )
+            self.assertEqual(posted, [])
+            self.assertEqual(data["instances"]["alas"]["open"], {})
+
+    def test_server_maintenance_gateway_fallback_and_non_maintenance_network_error(self):
+        for status in ("maintenance", "unopened", "unknown"):
+            with self.subTest(status=status):
+                lines = [
+                    "2026-12-09 21:26:30.000 | WARNING | Get status_code 521. Response is ...",
+                    f'2026-12-09 21:26:33.487 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（游戏网关 {status}）。',
+                    "2026-12-09 21:26:33.489 | INFO | 服务器检查器将在 600s 后重试。",
+                ]
+                summary = {"state": "stalled", "stalled_reasons": ["task_error", "heartbeat_expired"],
+                           "webui": {"available": True}, "emulator": {"online": True}}
+                now = datetime(2026, 12, 9, 21, 35, 0)
+                self.assertEqual(patrol.server_maintenance_wait(lines, now),
+                                 (datetime(2026, 12, 9, 21, 26, 33), 600, status))
+                with patch.object(patrol, "log"):
+                    self.assertEqual(patrol.alas_findings(summary, lines, now), [])
+
+        # API 和游戏网关都失败导致的网络故障重试，不能误判成维护等待
+        net_fail = self.PX2944_MAINTENANCE + [
+            "2026-12-09 21:26:33.100 | ERROR | 服务器检查 API 和游戏网关均暂时不可用。",
+            "2026-12-09 21:26:33.200 | ERROR | 网络不可用，请检查网络状态。",
+            "2026-12-09 21:26:33.300 | INFO | 服务器检查器将在 600s 后重试。",
+        ]
+        now = datetime(2026, 12, 9, 21, 32, 0)
+        self.assertIsNone(patrol.server_maintenance_wait(net_fail, now))
+        summary = {"state": "stalled", "stalled_reasons": ["heartbeat_expired"],
+                   "webui": {"available": True}, "emulator": {"online": True}}
+        self.assertEqual([f["key"] for f in patrol.alas_findings(summary, net_fail, now)],
+                         ["alas:stalled:heartbeat_expired"])
+
+    def test_server_maintenance_wait_expires_when_checker_stalls(self):
+        lines = self.PX2944_MAINTENANCE + [
+            '2026-12-09 21:26:33.487 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（maintenance）。',
+            "2026-12-09 21:26:33.489 | INFO | 服务器检查器将在 600s 后重试。",
+        ]
+        summary = {"state": "stalled", "stalled_reasons": ["heartbeat_expired"],
+                   "webui": {"available": True}, "emulator": {"online": True}}
+        # 恰好 600s + 300s（900s）仍在宽限边界内；超过 1s（901s）即失活并告警
+        at_limit = datetime(2026, 12, 9, 21, 41, 33)
+        past_limit = datetime(2026, 12, 9, 21, 41, 34)
+        with patch.object(patrol, "log"):
+            self.assertEqual(patrol.alas_findings(summary, lines, at_limit), [])
+        self.assertIsNone(patrol.server_maintenance_wait(lines, past_limit))
+        self.assertEqual([f["key"] for f in patrol.alas_findings(summary, lines, past_limit)],
+                         ["alas:stalled:heartbeat_expired"])
+        # 超过宽限且同时带 task_error 时，两种原因都恢复告警
+        both = {**summary, "stalled_reasons": ["heartbeat_expired", "task_error"]}
+        self.assertEqual([f["key"] for f in patrol.alas_findings(both, lines, past_limit)],
+                         ["alas:stalled:heartbeat_expired,task_error"])
+
+    def test_server_maintenance_suppression_clears_on_recovery_or_new_activity(self):
+        now = datetime(2026, 12, 9, 21, 25, 0)
+        summary = {"state": "stalled", "stalled_reasons": ["task_error", "heartbeat_expired"],
+                   "webui": {"available": True}, "emulator": {"online": True}}
+        breakers = [
+            '2026-12-09 21:20:00.000 | INFO | [服务器检查] 服务器 "皇家巡游" 可用（normal）。',
+            '2026-12-09 21:20:00.000 | INFO | [服务器检查] 服务器 "皇家巡游" 可用（游戏网关 normal）。',
+            "2026-12-09 21:20:01.000 | INFO | [AzurPilot] 服务器或网络已恢复。重启游戏客户端",
+            "2026-12-09 21:20:02.000 | INFO | [AzurPilot] 调度器: 开始任务 `Restart`",
+            "2026-12-09 21:19:00.000 | INFO | [AzurPilot] 等待直到 2026-12-09 21:19:30 执行任务 `Commission`",
+            "START",
+            "2026-12-09 21:20:05.000 | ERROR | [错误] 游戏状态无法推进",
+        ]
+        for extra in breakers:
+            with self.subTest(extra=extra), patch.object(patrol, "log"):
+                lines = self.PX2944_MAINTENANCE + [extra]
+                self.assertIsNone(patrol.server_maintenance_wait(lines, now))
+                self.assertEqual([f["key"] for f in patrol.alas_findings(summary, lines, now)],
+                                 ["alas:stalled:heartbeat_expired,task_error"])
+
+        # 维护后转入未到期的调度器合法等待：维护抑制失效（不再抑制 task_error），但合法休眠仍抑制 heartbeat_expired
+        sleeping = self.PX2944_MAINTENANCE + [
+            "2026-12-09 21:20:02.000 | INFO | [AzurPilot] 等待直到 2026-12-09 21:22:00 执行任务 `Commission`"
+        ]
+        self.assertIsNone(patrol.server_maintenance_wait(sleeping, now))
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(summary, sleeping, now)],
+                             ["alas:stalled:task_error"])
+
+        # 维护期间手动停止：转由 manual_stop 抑制心跳，但不再抑制 task_error
+        stopped = self.PX2944_MAINTENANCE + self.PX2451_STOP[2:]
+        self.assertIsNone(patrol.server_maintenance_wait(stopped, now))
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(summary, stopped, now)],
+                             ["alas:stalled:task_error"])
+
+    def test_server_maintenance_wait_keeps_host_and_emulator_alerts(self):
+        now = datetime(2026, 12, 9, 21, 25, 0)
+        webui_down = {"state": "stalled", "webui": {"available": False}, "emulator": {"online": False},
+                      "stalled_reasons": ["webui_unavailable", "emulator_offline", "task_error", "heartbeat_expired"]}
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(webui_down, self.PX2944_MAINTENANCE, now)],
+                             ["alas:webui_down"])
+        emu_and_ssh = {"state": "stalled", "webui": {"available": True}, "emulator": {"online": False},
+                       "stalled_reasons": ["emulator_offline", "ssh_unreachable", "task_error", "heartbeat_expired"]}
+        with patch.object(patrol, "log"):
+            self.assertEqual([f["key"] for f in patrol.alas_findings(emu_and_ssh, self.PX2944_MAINTENANCE, now)],
+                             ["alas:emulator_offline", "alas:ssh_unreachable"])
+
+    def test_server_maintenance_wait_freezes_existing_stall_cooldown_without_breaking_webui_freeze(self):
+        # 维护前已有真实 task_error 在冷却中：维护等待 2 轮不误清冷却记录，开服后若故障仍在仍受冷却保护、健康 2 轮后照常清除
+        task_err = {"state": "stalled", "webui": {"available": True}, "emulator": {"online": True},
+                    "stalled_reasons": ["task_error"]}
+        both = {**task_err, "stalled_reasons": ["task_error", "heartbeat_expired"]}
+        healthy = {"state": "healthy", "webui": {"available": True}, "emulator": {"online": True},
+                   "stalled_reasons": []}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            log_path = root / "log" / "2026-12-09_alas.txt"
+            log_path.parent.mkdir()
+            log_path.write_text("2026-12-09 20:30:00.000 | ERROR | [错误] 游戏状态无法推进\n", encoding="utf-8")
+            posted, _ = self._run_main(root, [task_err], ["2026-12-09 20:35:00"])
+            self.assertEqual(posted, ["alas:stalled:task_error"])
+
+            # 进入维护等待跑 2 轮：冷却记录被冻结，不计 clean_runs，不重发告警
+            log_path.write_text("\n".join(self.PX2944_MAINTENANCE) + "\n", encoding="utf-8")
+            posted, data = self._run_main(root, [task_err, both], ["2026-12-09 21:23:06", "2026-12-09 21:25:29"])
+            self.assertEqual(posted, [])
+            records = data["instances"]["alas"]["open"]
+            self.assertEqual([r["key"] for r in records.values()], ["alas:stalled:task_error"])
+            self.assertEqual(next(iter(records.values()))["clean_runs"], 0)
+
+            # 开服恢复后同一故障仍在：24h 冷却期内不重复建票；恢复健康 2 轮后正常清除
+            with log_path.open("a", encoding="utf-8") as f:
+                f.write("2026-12-09 21:30:00.000 | INFO | [AzurPilot] 服务器或网络已恢复。重启游戏客户端\n")
+            posted, data = self._run_main(
+                root, [task_err, healthy, healthy],
+                ["2026-12-09 21:35:00", "2026-12-09 21:45:00", "2026-12-09 21:55:00"],
+            )
+            self.assertEqual(posted, [])
+            self.assertEqual(data["instances"]["alas"]["open"], {})
+
+    def test_px2945_qa001_daily_summary_logs_do_not_break_or_extend_maintenance_wait(self):
+        """QA-001：维护等待期间独立 [日报] 线程写日志（含折行与推送成功）不打断抑制，也不延长重试截止时间。"""
+        base = self.PX2944_MAINTENANCE + [
+            '2026-12-10 00:26:53.487 | INFO | [服务器检查] 服务器 "皇家巡游" 暂不可用（maintenance）。',
+            "2026-12-10 00:26:53.489 | INFO | 服务器检查器将在 600s 后重试。",
+        ]
+        # 实机格式 3 行日报日志（含折行续行）
+        daily_unconfigured = base + [
+            "2026-12-10 00:30:00.195 | INFO | [日报] 已到达 cn:2026-12-10:2000 触发时间，开始生成每日总结",
+            "         （独立后台线程执行）",
+            "2026-12-10 00:30:00.335 | INFO | [日报] 开始处理 cn:2026-12-10:2000",
+            "2026-12-10 00:30:00.361 | WARNING | [日报] OnePush 配置不可用，本期日报未发送",
+        ]
+        # 开启 OnePush 推送成功的日报日志序列
+        daily_sent = base + [
+            "2026-12-10 00:30:00.195 | INFO | [日报] 已到达 cn:2026-12-10:2000 触发时间，开始生成每日总结",
+            "2026-12-10 00:30:08.505 | INFO | [日报] 发送 OnePush（第 1 次）",
+            "2026-12-10 00:30:09.100 | INFO | 推送通知成功",
+            "2026-12-10 00:30:09.102 | INFO | [日报] 每日总结推送成功",
+        ]
+        now_in_window = datetime(2026, 12, 10, 0, 32, 0)
+        for lines in (daily_unconfigured, daily_sent):
+            self.assertEqual(patrol.server_maintenance_wait(lines, now_in_window),
+                             (datetime(2026, 12, 10, 0, 26, 53), 600, "maintenance"))
+            for state in ("stalled", "degraded"):
+                for reasons in (["task_error"], ["task_error", "heartbeat_expired"]):
+                    with self.subTest(state=state, reasons=reasons, n=len(lines)), patch.object(patrol, "log"):
+                        summary = {"state": state, "stalled_reasons": reasons,
+                                   "webui": {"available": True}, "emulator": {"online": True}}
+                        self.assertEqual(patrol.alas_findings(summary, lines, now_in_window), [])
+
+        # 即使最近一条 [日报] 日志距 now 不足 300s，只要距离重试行超过 600s + 300s（900s），抑制必须失活
+        late_daily = base + [
+            "2026-12-10 00:40:00.195 | INFO | [日报] 已到达 cn:2026-12-10:2000 触发时间，开始生成每日总结",
+            "2026-12-10 00:40:00.361 | WARNING | [日报] OnePush 配置不可用，本期日报未发送",
+        ]
+        at_limit = datetime(2026, 12, 10, 0, 41, 53)
+        past_limit = datetime(2026, 12, 10, 0, 41, 54)
+        self.assertIsNotNone(patrol.server_maintenance_wait(late_daily, at_limit))
+        self.assertIsNone(patrol.server_maintenance_wait(late_daily, past_limit))
+        summary = {"state": "stalled", "stalled_reasons": ["task_error", "heartbeat_expired"],
+                   "webui": {"available": True}, "emulator": {"online": True}}
+        self.assertEqual([f["key"] for f in patrol.alas_findings(summary, late_daily, past_limit)],
+                         ["alas:stalled:heartbeat_expired,task_error"])
+
 
 if __name__ == "__main__":
     unittest.main()
