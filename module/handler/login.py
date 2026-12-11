@@ -47,6 +47,11 @@ from module.base.timer import Timer
 from module.base.utils import color_similarity_2d, crop
 from module.config.deep import deep_get
 from module.config.utils import read_run_param
+from module.exception import (
+    ChannelAccountLoginRequiredError,
+    GameClientUpdateRequiredError,
+    GameNotRunningError,
+)
 from module.handler.assets import *
 from module.logger import logger
 from module.map.assets import *
@@ -61,6 +66,103 @@ from module.ui.ui import UI
 
 # 4399 渠道服悬浮球处理的坐标与常量统一定义在 module/handler/channel_float.py，
 # 此处仅导入使用（见文件头部 import），避免两处定义不同步。
+
+# 点击 LOGIN_GAME_UPDATE 后可能被强更弹窗拉起的外部浏览器、应用商店及系统安装器包名（小写归一化）。
+# 不含桌面 launcher，避免把普通闪退回桌面误判为客户端强更。
+CLIENT_UPDATE_EXTERNAL_PACKAGES = frozenset({
+    # 常见浏览器
+    'com.android.chromium',
+    'com.android.chrome',
+    'com.chrome.beta',
+    'com.chrome.dev',
+    'com.chrome.canary',
+    'com.android.browser',
+    'org.mozilla.firefox',
+    'com.microsoft.emmx',
+    'com.tencent.mtt',
+    'com.ucmobile',
+    'com.quark.browser',
+    'com.baidu.browser.apps',
+    'com.sec.android.app.sbrowser',
+    'com.mi.globalbrowser',
+    'com.heytap.browser',
+    'com.vivo.browser',
+    'com.huawei.browser',
+    'mark.via',
+    'com.opera.browser',
+    # 应用商店与渠道分发客户端
+    'com.tencent.android.qqdownloader',
+    'com.android.vending',
+    'com.taptap',
+    'com.taptap.global',
+    'tv.danmaku.bili',
+    'com.bilibili.app.in',
+    'com.bilibili.gamecenter',
+    'com.m4399.gamecenter',
+    'com.xiaomi.market',
+    'com.huawei.appmarket',
+    'com.heytap.market',
+    'com.oppo.market',
+    'com.bbk.appstore',
+    'com.meizu.mstore',
+    'com.netease.mumu.store',
+    'com.mumu.store',
+    'com.apkpure.aegon',
+    'com.qooapp.qoohelper',
+    # 系统安装器与下载管理器
+    'com.android.packageinstaller',
+    'com.google.android.packageinstaller',
+    'com.miui.packageinstaller',
+    'com.oplus.appdetail',
+    'com.android.providers.downloads.ui',
+})
+
+# 可扩展包名段前缀：匹配精确包名或其子包（<prefix>.*），覆盖同家族变体。
+CLIENT_UPDATE_EXTERNAL_PACKAGE_PREFIXES = (
+    'com.android.chromium',
+    'com.android.chrome',
+    'com.android.browser',
+    'org.mozilla.firefox',
+    'com.tencent.android.qqdownloader',
+    'com.android.vending',
+    'com.taptap',
+    'com.mumu.store',
+    'com.netease.mumu.store',
+    'com.android.packageinstaller',
+    'com.google.android.packageinstaller',
+)
+
+# 点击 LOGIN_GAME_UPDATE 后观察是否拉起外部更新应用的窗口时长（秒）。
+CLIENT_UPDATE_WATCH_SECONDS = 60
+# 已进入外跳确认窗口后，允许连续前台查询无结果的最大采样次数；超限则放弃本次确认交回正常流程。
+CLIENT_UPDATE_CONFIRM_MAX_PROBE_MISSES = 3
+
+
+def is_external_update_package(package: str, game_package: str = '') -> bool:
+    """判断前台包名是否属于客户端强更跳转的外部浏览器/应用商店/安装器。
+
+    Args:
+        package (str): 当前前台应用包名。
+        game_package (str, optional): 游戏自身包名，若一致一律返回 False。
+
+    Returns:
+        bool: 属于外部更新目标包名返回 True，否则返回 False。
+    """
+    if not isinstance(package, str):
+        return False
+    pkg = package.strip().lower()
+    if not pkg:
+        return False
+    if isinstance(game_package, str):
+        game_pkg = game_package.strip().lower()
+        if game_pkg and pkg == game_pkg:
+            return False
+    if pkg in CLIENT_UPDATE_EXTERNAL_PACKAGES:
+        return True
+    return any(
+        pkg == prefix or pkg.startswith(f'{prefix}.')
+        for prefix in CLIENT_UPDATE_EXTERNAL_PACKAGE_PREFIXES
+    )
 
 
 class LoginHandler(UI):
@@ -89,6 +191,7 @@ class LoginHandler(UI):
             GameStuckError: 游戏卡死。
             GameTooManyClickError: 点击次数过多。
             GameNotRunningError: 游戏未运行。
+            GameClientUpdateRequiredError: 点击更新弹窗后跳转外部更新应用，需人工升级客户端。
         """
         logger.hr('应用登录')
 
@@ -97,6 +200,12 @@ class LoginHandler(UI):
         # Timer.reached() 要求 _access > count 且耗时 > limit，
         # count=3 时实际从第 4 帧起且耗时超过 3 秒（满 3 秒）才通过确认。
         tencent_login_confirm = Timer(3, count=3).start()
+        # 点击 LOGIN_GAME_UPDATE 后的强更外跳观察状态与连续确认计时器
+        client_update_watching = False
+        client_update_watch_timer = Timer(CLIENT_UPDATE_WATCH_SECONDS)
+        client_update_confirm = Timer(3, count=3)
+        client_update_package = ''
+        client_update_probe_misses = 0
         login_success = False
         self.device.stuck_record_clear()
         self.device.click_record_clear()
@@ -112,7 +221,77 @@ class LoginHandler(UI):
                 self.device.get_orientation()
                 orientation_timer.reset()
 
-            self.device.screenshot()
+            screenshot_game_not_running = None
+            try:
+                self.device.screenshot()
+            except GameNotRunningError as error:
+                if not client_update_watching:
+                    raise
+                screenshot_game_not_running = error
+
+            # 点击 LOGIN_GAME_UPDATE 后，优先检测前台是否跳离游戏进入外部浏览器/商店/安装器，
+            # 避免在外部页面误点游戏按钮，或截图静止超时抢先判成 GameNotRunningError 无限重启。
+            if client_update_watching:
+                if not client_update_package and client_update_watch_timer.reached():
+                    client_update_watching = False
+                    if screenshot_game_not_running is not None:
+                        raise screenshot_game_not_running
+                else:
+                    foreground_package = self._query_foreground_package()
+                    if foreground_package is None:
+                        # 前台查询暂时无结果或失败：若本帧截图已明确判游戏未运行则原样上抛；
+                        # 否则作为一次无结果采样，不中断游戏内热更新流程。
+                        if screenshot_game_not_running is not None:
+                            raise screenshot_game_not_running
+                        if client_update_package:
+                            client_update_probe_misses += 1
+                            if client_update_probe_misses >= CLIENT_UPDATE_CONFIRM_MAX_PROBE_MISSES:
+                                logger.info(
+                                    f'[登录] 连续 {client_update_probe_misses} 次无法确认前台应用，'
+                                    f'取消外部应用 {client_update_package} 的客户端强更判定'
+                                )
+                                client_update_package = ''
+                                client_update_probe_misses = 0
+                                client_update_confirm.reset()
+                            else:
+                                clear_image_stuck = getattr(self.device, 'clear_image_stuck', None)
+                                if clear_image_stuck is not None:
+                                    clear_image_stuck()
+                                continue
+                    elif is_external_update_package(
+                        foreground_package, game_package=self._game_package_name()
+                    ):
+                        client_update_probe_misses = 0
+                        if not client_update_package:
+                            logger.info(
+                                f'[登录] 点击 LOGIN_GAME_UPDATE 后检测到前台跳转至外部应用 {foreground_package}，'
+                                f'进入确认窗口'
+                            )
+                            client_update_confirm.reset()
+                        client_update_package = foreground_package
+                        if client_update_confirm.reached():
+                            logger.warning(
+                                f'[登录] 点击 LOGIN_GAME_UPDATE 后前台持续停留在外部应用 {foreground_package}，'
+                                f'游戏客户端需要强制更新，停止自动重试'
+                            )
+                            self.raise_client_update_required(package=foreground_package)
+                        # 确认窗口内外部浏览器/商店页面通常静止；清除静止截图计时，
+                        # 避免 Restart.LoginWaitTimeout 设为较小值时先误判 GameNotRunningError。
+                        clear_image_stuck = getattr(self.device, 'clear_image_stuck', None)
+                        if clear_image_stuck is not None:
+                            clear_image_stuck()
+                        continue
+                    else:
+                        if screenshot_game_not_running is not None:
+                            raise screenshot_game_not_running
+                        if client_update_package:
+                            logger.info(
+                                f'[登录] 前台已离开外部应用 {client_update_package}（当前 {foreground_package}），'
+                                f'取消客户端强更判定'
+                            )
+                            client_update_package = ''
+                            client_update_probe_misses = 0
+                            client_update_confirm.reset()
 
             # 仅由异常恢复凭据设置；识别到原地图后交回任务开启自律。
             recovery_check = self.__dict__.get('campaign_recovery_check')
@@ -159,6 +338,9 @@ class LoginHandler(UI):
                 tencent_login_confirm.reset()
             if self.match_template_color(LOGIN_CHECK, offset=(30, 30), interval=5):
                 self.device.click(LOGIN_CHECK)
+                client_update_watching = False
+                client_update_package = ''
+                client_update_probe_misses = 0
                 if not login_success:
                     logger.info('[登录] 登录成功')
                     login_success = True
@@ -182,6 +364,11 @@ class LoginHandler(UI):
             if self.appear_then_click(MAINTENANCE_ANNOUNCE, offset=(30, 30), interval=5):
                 continue
             if self.appear_then_click(LOGIN_GAME_UPDATE, offset=(30, 30), interval=5):
+                client_update_watching = True
+                client_update_watch_timer.reset()
+                client_update_confirm.reset()
+                client_update_package = ''
+                client_update_probe_misses = 0
                 continue
             if server.server == 'cn' and not login_success:
                 if self.handle_cn_user_agreement():
@@ -215,6 +402,55 @@ class LoginHandler(UI):
 
     # MuMu 广告右上角 X 按钮的搜索区域
     EMULATOR_AD_SEARCH_AREA = (880, 30, 1280, 180)
+
+    def _game_package_name(self) -> str:
+        """获取当前游戏客户端包名，用于区分游戏内热更新与外跳外部应用。"""
+        device_package = getattr(self.device, 'package', None)
+        if isinstance(device_package, str) and device_package.strip():
+            return device_package.strip()
+        config_data = getattr(self.config, 'data', None)
+        if isinstance(config_data, dict):
+            configured = deep_get(config_data, 'Alas.Emulator.PackageName', default='')
+            if isinstance(configured, str):
+                configured = configured.strip()
+                if configured and configured != 'auto':
+                    return configured
+        return ''
+
+    def _query_foreground_package(self):
+        """查询当前前台应用包名；焦距为空、返回异常类型或查询失败时返回 None 作为无结果采样。"""
+        app_current = getattr(self.device, 'app_current', None)
+        if not callable(app_current):
+            return None
+        try:
+            package = app_current()
+        except (ChannelAccountLoginRequiredError, GameClientUpdateRequiredError):
+            raise
+        except Exception as error:
+            logger.warning(
+                f'[登录] 客户端强更观察期间查询前台应用失败，本次视为无结果采样: '
+                f'{type(error).__name__}: {error}'
+            )
+            return None
+        if not isinstance(package, str):
+            return None
+        package = package.strip()
+        return package or None
+
+    def _detect_client_update_redirect_package(self) -> str:
+        """查询当前前台应用包名，若命中客户端强更外部目标则返回该包名，否则返回空串。"""
+        package = self._query_foreground_package()
+        if package and is_external_update_package(package, game_package=self._game_package_name()):
+            return package
+        return ''
+
+    def raise_client_update_required(self, package='', message=None):
+        """抛出客户端强制更新异常，并在抛出点写入不可被业务层降级的停机信号。"""
+        error = GameClientUpdateRequiredError(message or '', package=package)
+        for holder in (getattr(self, 'device', None), getattr(self, 'config', None)):
+            if holder is not None:
+                setattr(holder, '_client_update_required_error', error)
+        raise error
 
     def handle_emulator_ad(self, interval=3):
         """关闭 MuMu 模拟器在游戏启动时弹出的全屏广告。

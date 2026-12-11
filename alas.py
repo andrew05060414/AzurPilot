@@ -119,6 +119,8 @@ class AzurLaneAutoScript:
         self._channel_float_done = False
         # 渠道服账号登录态失效停机锁存：一旦置位，选任务与主循环立即干净停机，不再重启
         self._account_login_required = False
+        # 游戏客户端需要强制更新停机锁存：一旦置位，选任务与主循环立即干净停机，不再重启
+        self._client_update_required = False
         # 运行监护状态
         self._watchdog_stop = threading.Event()
         self._watchdog_active = False  # 仅在任务执行期间激活
@@ -823,7 +825,13 @@ class AzurLaneAutoScript:
         if isinstance(exc, (EmulatorNotRunningError, GameNotRunningError)):
             return True
         if isinstance(exc, RequestHumanTakeover) and not isinstance(
-            exc, (MindCalculatorScanError, FleetManagementError, HardNotSatisfied)
+            exc, (
+                MindCalculatorScanError,
+                FleetManagementError,
+                HardNotSatisfied,
+                ChannelAccountLoginRequiredError,
+                GameClientUpdateRequiredError,
+            )
         ):
             return True
         return False
@@ -1208,6 +1216,10 @@ class AzurLaneAutoScript:
             if pending is not None:
                 self._handle_account_login_required(pending)
                 return False
+            pending_update = self._pending_client_update_required_error()
+            if pending_update is not None:
+                self._handle_client_update_required(pending_update)
+                return False
             seconds = (current_time() - start).total_seconds()
             attr = (
                 '_warmup_measured_cold_seconds' if cold
@@ -1223,10 +1235,17 @@ class AzurLaneAutoScript:
         except ChannelAccountLoginRequiredError as e:
             self._handle_account_login_required(e)
             return False
+        except GameClientUpdateRequiredError as e:
+            self._handle_client_update_required(e)
+            return False
         except Exception as e:
             pending = self._pending_account_login_required_error()
             if pending is not None:
                 self._handle_account_login_required(pending)
+                return False
+            pending_update = self._pending_client_update_required_error()
+            if pending_update is not None:
+                self._handle_client_update_required(pending_update)
                 return False
             logger.warning(f'[预热] 任务预热失败，回退到 Restart 恢复: {e}')
             return False
@@ -1465,6 +1484,87 @@ class AzurLaneAutoScript:
         self._stop_daily_summary_scheduler()
         return False
 
+    def _pending_client_update_required_error(self):
+        """检查登录层在抛出点记录的客户端强更停机异常（避免 Mock 假阳性）。"""
+        for holder_name in ('device', 'config'):
+            holder = self.__dict__.get(holder_name)
+            if holder is None:
+                continue
+            error = holder.__dict__.get('_client_update_required_error')
+            if isinstance(error, GameClientUpdateRequiredError):
+                return error
+        return None
+
+    def _clear_client_update_required_state(self):
+        """在新一轮调度器循环入口重置客户端强更停机锁存与抛出点标记。"""
+        self._client_update_required = False
+        for holder_name in ('device', 'config'):
+            holder = self.__dict__.get(holder_name)
+            if holder is not None:
+                holder.__dict__.pop('_client_update_required_error', None)
+
+    def _handle_client_update_required(self, error):
+        """记录客户端强制更新事件，尽力保存错误现场与发送通知，绝不外抛进入全局恢复。"""
+        self._client_update_required = True
+        package = getattr(error, 'package', '') or ''
+        package_hint = f'（外跳包名：{package}）' if package else ''
+        logger.error_context(
+            title='游戏客户端需要强制更新，需要人工升级',
+            reason=str(error),
+            impact='调度器已停止运行，不会继续重复点击更新弹窗或重启游戏/模拟器。',
+            action=(
+                f'请在模拟器中手动下载安装新版游戏客户端{package_hint}，'
+                f'确认可正常进入游戏后再重新启动 AzurPilot 调度器。'
+            ),
+            exc=error,
+            level=50,
+        )
+        try:
+            self.save_error_log()
+        except Exception as save_error:
+            logger.warning(f'[AzurPilot] 保存错误日志失败: {save_error}')
+        try:
+            handle_notify(
+                self.config.Error_OnePushConfig,
+                title=f"AzurPilot <{self.config_name}> 需要人工更新游戏客户端",
+                content=(
+                    f"<{self.config_name}> 检测到点击更新后跳转至外部应用{package_hint}，"
+                    f"游戏客户端需要强制更新。已停止调度，请手动更新客户端后再重启。"
+                ),
+            )
+        except Exception as notify_error:
+            logger.warning(f'[AzurPilot] 发送客户端强更推送通知失败: {notify_error}')
+        try:
+            notify_webui(
+                self.config_name,
+                title=f"{self.config_name} 需要更新游戏客户端",
+                content=(
+                    f"检测到点击更新后跳转外部应用{package_hint}，"
+                    f"已停止自动重试，请手动更新客户端后再启动。"
+                ),
+            )
+        except Exception as notify_error:
+            logger.warning(f'[AzurPilot] 发送客户端强更 WebUI 通知失败: {notify_error}')
+
+    def _stop_for_client_update_required(self):
+        """客户端需要强制更新时干净停止调度器循环。"""
+        logger.warning('[AzurPilot] 游戏客户端需要强制更新，调度器停止运行并等待人工升级客户端')
+        self._stop_daily_summary_scheduler()
+        return False
+
+    def _is_manual_stop_required(self):
+        """是否存在不可自动恢复、需立即干净停机等待人工处理的锁存状态。"""
+        return (
+            getattr(self, '_account_login_required', False) is True
+            or getattr(self, '_client_update_required', False) is True
+        )
+
+    def _stop_for_manual_intervention(self):
+        """按具体停机原因干净停止调度器循环。"""
+        if getattr(self, '_client_update_required', False) is True:
+            return self._stop_for_client_update_required()
+        return self._stop_for_account_login_required()
+
     def _check_error_recovery(self, command, error):
         """异常处理关闭时保留错误现场并退出，禁止进入自动恢复分支。"""
         if self.config.Error_HandleError:
@@ -1532,7 +1632,7 @@ class AzurLaneAutoScript:
         command = inflection.underscore(command)
         self._storage_statistics_failed = False
         self._os_zone_locked_failed = False
-        if getattr(self, '_account_login_required', False):
+        if self._is_manual_stop_required():
             return False
         set_task(inflection.camelize(command))
         # 会话按任务隔离；换船入口恢复持久扫描计时，不因任务重开而重扫。
@@ -1580,10 +1680,16 @@ class AzurLaneAutoScript:
                 pending = self._pending_account_login_required_error()
                 if pending is not None and not isinstance(exc, ChannelAccountLoginRequiredError):
                     raise pending from exc
+                pending_update = self._pending_client_update_required_error()
+                if pending_update is not None and not isinstance(exc, GameClientUpdateRequiredError):
+                    raise pending_update from exc
                 raise
             pending = self._pending_account_login_required_error()
             if pending is not None:
                 raise pending
+            pending_update = self._pending_client_update_required_error()
+            if pending_update is not None:
+                raise pending_update
             return True
         except StorageStatisticsError as e:
             logger.error(str(e))
@@ -1612,6 +1718,9 @@ class AzurLaneAutoScript:
             return False
         except ChannelAccountLoginRequiredError as e:
             self._handle_account_login_required(e)
+            return False
+        except GameClientUpdateRequiredError as e:
+            self._handle_client_update_required(e)
             return False
         except TaskEnd:
             return True
@@ -2774,12 +2883,12 @@ class AzurLaneAutoScript:
         from module.config.config import name_to_function
         while True:
             task = self._get_next_task()
-            if task is None or getattr(self, '_account_login_required', False):
+            if task is None or self._is_manual_stop_required():
                 return None
             runtime = self.__dict__['_program_runtime']
             if runtime.mode == 'native' and runtime.oil_control.running_task is None:
                 selected = runtime.oil_control.select(task)
-                if getattr(self, '_account_login_required', False):
+                if self._is_manual_stop_required():
                     return None
                 if selected is None:
                     continue
@@ -2806,7 +2915,7 @@ class AzurLaneAutoScript:
             runtime = self.__dict__['_program_runtime'] = SchedulerRuntime(self)
         while 1:
             selected = runtime.next_task()
-            if getattr(self, '_account_login_required', False):
+            if self._is_manual_stop_required():
                 return None
             if selected is not None:
                 self.config.task = name_to_function(selected)
@@ -2877,7 +2986,7 @@ class AzurLaneAutoScript:
                                 del_cached_property(self, 'config')
                                 continue
                             break
-                        if getattr(self, '_account_login_required', False):
+                        if self._is_manual_stop_required():
                             return None
                         # 预热失败：与现状一致，交由 Restart 有耐心地恢复
                         self.config.task_call('Restart')
@@ -2908,7 +3017,7 @@ class AzurLaneAutoScript:
                                 del_cached_property(self, 'config')
                                 continue
                             break
-                        if getattr(self, '_account_login_required', False):
+                        if self._is_manual_stop_required():
                             return None
                         self.config.task_call('Restart')
                         del_cached_property(self, 'config')
@@ -2959,7 +3068,7 @@ class AzurLaneAutoScript:
                 elif method == 'goto_main':
                     logger.info('[AzurPilot] 等待期间前往主页面')
                     self.run('goto_main')
-                    if getattr(self, '_account_login_required', False):
+                    if self._is_manual_stop_required():
                         return None
                     release_resources()
                     self.device.release_during_wait()
@@ -3073,6 +3182,7 @@ class AzurLaneAutoScript:
         RESTART_DELAY = 20
         LONG_WAIT = 300
         self._clear_account_login_required_state()
+        self._clear_client_update_required_state()
 
         while 1:
             task = None
@@ -3128,8 +3238,8 @@ class AzurLaneAutoScript:
 
                 # 获取任务
                 task = self.get_next_task()
-                if task is None or getattr(self, '_account_login_required', False):
-                    return self._stop_for_account_login_required()
+                if task is None or self._is_manual_stop_required():
+                    return self._stop_for_manual_intervention()
                 if task == 'Restart':
                     # 即使存在旧的冷却记录，也必须放行重启；敏感任务检查仍由恢复入口执行。
                     self.task_restart_delays.pop(task, None)
@@ -3185,9 +3295,9 @@ class AzurLaneAutoScript:
                 logger.info(f'[AzurPilot] 调度器: 结束任务 `{task}`')
                 self.is_first_task = False
 
-                # 渠道服账号已登出需人工授权，立即停止调度器，避免盲点与重启死循环。
-                if getattr(self, '_account_login_required', False):
-                    return self._stop_for_account_login_required()
+                # 渠道服账号已登出或客户端需要强更，立即停止调度器，避免盲点与重启死循环。
+                if self._is_manual_stop_required():
+                    return self._stop_for_manual_intervention()
 
                 # 每任务推送通知（须在 config_generated 刷新前读取）
                 # 定时重启或别处登录引起的计划中断既不算成功也不算故障，不发错误/失败推送。
@@ -3332,6 +3442,11 @@ class AzurLaneAutoScript:
                 if not getattr(self, '_account_login_required', False):
                     self._handle_account_login_required(e)
                 return self._stop_for_account_login_required()
+
+            except GameClientUpdateRequiredError as e:
+                if not getattr(self, '_client_update_required', False):
+                    self._handle_client_update_required(e)
+                return self._stop_for_client_update_required()
 
             # 捕获全局异常并执行重启
             # 开启异常处理时，未处理异常通过指数退避重试恢复；关闭时保存现场并退出。

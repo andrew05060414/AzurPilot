@@ -29,6 +29,8 @@
 
 不可恢复错误（需要人工干预）：
     - RequestHumanTakeover: 请求人工接管（配置错误等严重问题）
+    - ChannelAccountLoginRequiredError: 渠道服账号登录态失效，停在人工授权登录页
+    - GameClientUpdateRequiredError: 游戏客户端需要强制更新，已跳转外部更新应用
     - MindCalculatorScanError: 船坞扫描识别或定位不确定，结束工具任务但不重启模拟器
     - AutoSearchSetError: 自动搜索设置失败
     - HardNotSatisfied: 困难模式前置条件不满足
@@ -198,6 +200,22 @@ class FleetManagementError(RequestHumanTakeover):
 
 class ChannelAccountLoginRequiredError(RequestHumanTakeover):
     """渠道服账号登录态已失效，停在微信/QQ等人工授权登录页；停止调度，不重启游戏或模拟器。"""
+
+
+class GameClientUpdateRequiredError(RequestHumanTakeover):
+    """游戏客户端需要强制更新（已跳转外部浏览器/应用商店/安装器）；停止调度，不重启游戏或模拟器。"""
+
+    def __init__(self, message='', *, package=''):
+        self.package = package or ''
+        if not message:
+            if self.package:
+                message = (
+                    f'点击更新确认后前台跳转至外部应用（{self.package}），'
+                    f'游戏客户端需要强制更新，请手动下载安装新版本'
+                )
+            else:
+                message = '点击更新确认后前台跳转至外部更新页面，游戏客户端需要强制更新，请手动下载安装新版本'
+        super().__init__(message)
 
 
 

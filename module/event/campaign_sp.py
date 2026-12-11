@@ -13,7 +13,9 @@ import os
 
 from module.config.config import TaskEnd
 from module.event.base import EventBase
-from module.exception import ChannelAccountLoginRequiredError, RequestHumanTakeover
+from module.exception import (
+    ChannelAccountLoginRequiredError, GameClientUpdateRequiredError, RequestHumanTakeover,
+)
 from module.logger import logger
 
 
@@ -44,7 +46,7 @@ class CampaignSP(EventBase):
         except TaskEnd:
             # 捕获任务切换，正常中断
             pass
-        except ChannelAccountLoginRequiredError:
+        except (ChannelAccountLoginRequiredError, GameClientUpdateRequiredError):
             raise
         except RequestHumanTakeover:
             # 每日 SP 已完成或无法进入，延迟到次日

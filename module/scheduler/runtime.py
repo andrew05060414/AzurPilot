@@ -120,7 +120,10 @@ class SchedulerRuntime:
 
     def next_task(self):
         while True:
-            if getattr(self.script, '_account_login_required', False) is True:
+            if (
+                getattr(self.script, '_account_login_required', False) is True
+                or getattr(self.script, '_client_update_required', False) is True
+            ):
                 return None
             try:
                 self.load_program()
@@ -157,7 +160,10 @@ class SchedulerRuntime:
                 if effect.kind == 'refresh':
                     names = effect.payload['resources']
                     success = self.refresh(names)
-                    if getattr(self.script, '_account_login_required', False) is True:
+                    if (
+                        getattr(self.script, '_account_login_required', False) is True
+                        or getattr(self.script, '_client_update_required', False) is True
+                    ):
                         return None
                     self.engine.resume(success)
                     continue
