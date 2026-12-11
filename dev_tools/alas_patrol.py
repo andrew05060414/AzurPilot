@@ -8,7 +8,9 @@ SSH 端口连通、读日志），读取 ALAS / MAA 日志尾部和 tasklist。�
 行为：
 - 正常时不输出、不发消息。
 - 发现异常 -> 计算指纹 -> 新指纹才用 multica CLI 建一张票；同一指纹在冷却期内不重复建票。
-- 指纹连续 2 轮不再出现 -> 视为已恢复，清掉状态，之后再出现会重新告警。
+- 指纹连续 2 轮不再出现 -> 视为已恢复，清掉状态；但 24 小时冷却不随恢复清零（P2-1）：
+  同一指纹恢复后又在冷却期内复发，只记日志不再建票，冷却过后再出现才重新告警。
+  关闭开关 ALAS_PATROL_FLAP_COOLDOWN=0（或 false / off）即恢复「恢复后立刻可重新建票」的旧行为。
 
 卸载： schtasks /delete /tn "AI-ALAS-Patrol" /f
 状态： D:\\Data\\alas-patrol\\state.json    日志： D:\\Logs\\alas-patrol\\patrol.log
@@ -37,6 +39,7 @@ LOG_PATH = Path(os.environ.get("ALAS_PATROL_LOG", r"D:\Logs\alas-patrol\patrol.l
 DEFAULT_INSTANCE = "ap"
 COOLDOWN_HOURS = 24
 RECOVER_AFTER_CLEAN_RUNS = 2
+FLAP_COOLDOWN_ENV = "ALAS_PATROL_FLAP_COOLDOWN"
 STUCK_WINDOW_MIN = 60
 STUCK_MIN_COUNT = 3
 LOG_RETENTION_BYTES = 1_000_000
@@ -867,6 +870,11 @@ def prepare_state(state: dict[str, Any], legacy_instance: str | None) -> None:
         legacy.clear()
 
 
+def flap_cooldown_enabled() -> bool:
+    """恢复后复发也受 24 小时冷却约束（P2-1）；默认开，ALAS_PATROL_FLAP_COOLDOWN=0/false/off 关。"""
+    return os.environ.get(FLAP_COOLDOWN_ENV, "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
 def decide(findings: list[dict[str, Any]], state: dict[str, Any], now: datetime,
            deliver: Callable[[dict[str, Any]], None] | None = None,
            unobserved: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
@@ -874,6 +882,12 @@ def decide(findings: list[dict[str, Any]], state: dict[str, Any], now: datetime,
     to_post = []
     seen = {f["fingerprint"] for f in findings}
     open_ = state.setdefault("open", {})
+    # 恢复后留下的冷却记录（与 open 分开存，不影响 offline_stall_key / unobserved_keys 读 open）
+    recovered = state.setdefault("recovered_cooldown", {})
+    for fp in [fp for fp, rec in recovered.items()
+               if now - datetime.fromisoformat(rec["alerted_at"]) >= timedelta(hours=COOLDOWN_HOURS)]:
+        del recovered[fp]
+    flap = flap_cooldown_enabled()
     for f in findings:
         rec = open_.get(f["fingerprint"])
         if rec:
@@ -887,6 +901,15 @@ def decide(findings: list[dict[str, Any]], state: dict[str, Any], now: datetime,
             rec["alerted_at"] = now.isoformat(timespec="seconds")
             to_post.append(f)
         else:
+            cooled = recovered.pop(f["fingerprint"], None) if flap else None
+            if cooled:
+                # 同一指纹已恢复、又在冷却期内复发：不再建票，记录继续按原建票时间计冷却。
+                hours = (now - datetime.fromisoformat(cooled["alerted_at"])).total_seconds() / 3600
+                log(f"冷却期内复发，不重复建票 {f['fingerprint']} {f['title']}（距上次建票 {hours:.1f} 小时）")
+                open_[f["fingerprint"]] = {"key": f["key"], "first_seen": now.isoformat(timespec="seconds"),
+                                           "last_seen": now.isoformat(timespec="seconds"),
+                                           "alerted_at": cooled["alerted_at"], "clean_runs": 0}
+                continue
             if deliver:
                 deliver(f)
             open_[f["fingerprint"]] = {"key": f["key"], "first_seen": now.isoformat(timespec="seconds"),
@@ -897,6 +920,8 @@ def decide(findings: list[dict[str, Any]], state: dict[str, Any], now: datetime,
         if fp not in seen and open_[fp]["key"] not in unobserved:
             open_[fp]["clean_runs"] = open_[fp].get("clean_runs", 0) + 1
             if open_[fp]["clean_runs"] >= RECOVER_AFTER_CLEAN_RUNS and not cooldown_sticky(open_[fp], now):
+                if flap and now - datetime.fromisoformat(open_[fp]["alerted_at"]) < timedelta(hours=COOLDOWN_HOURS):
+                    recovered[fp] = {"key": open_[fp]["key"], "alerted_at": open_[fp]["alerted_at"]}
                 del open_[fp]
     return to_post
 
