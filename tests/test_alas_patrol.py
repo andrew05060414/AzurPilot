@@ -40,14 +40,66 @@ class PatrolTest(unittest.TestCase):
         self.assertEqual(patrol.stuck_findings(old * 5, NOW), [])
 
     def test_dedup_then_recover_then_realert(self):
+        # 旧行为：恢复后立刻复发会重新建票；ALAS_PATROL_FLAP_COOLDOWN=0 即回到这条路径。
         f = patrol.finding("alas:test", "WARNING", "t", "d", ["a"])
         state = {"open": {}}
-        self.assertEqual(len(patrol.decide([f], state, NOW)), 1)
-        self.assertEqual(len(patrol.decide([f], state, datetime(2026, 11, 23, 20, 25))), 0)
-        patrol.decide([], state, datetime(2026, 11, 23, 20, 35))
-        patrol.decide([], state, datetime(2026, 11, 23, 20, 45))
-        self.assertEqual(state["open"], {})
-        self.assertEqual(len(patrol.decide([f], state, datetime(2026, 11, 23, 20, 55))), 1)
+        with patch.dict(os.environ, {patrol.FLAP_COOLDOWN_ENV: "0"}):
+            self.assertEqual(len(patrol.decide([f], state, NOW)), 1)
+            self.assertEqual(len(patrol.decide([f], state, datetime(2026, 11, 23, 20, 25))), 0)
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 35))
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 45))
+            self.assertEqual(state["open"], {})
+            self.assertEqual(state.get("recovered_cooldown", {}), {})
+            self.assertEqual(len(patrol.decide([f], state, datetime(2026, 11, 23, 20, 55))), 1)
+
+    def test_flap_within_cooldown_does_not_reticket(self):
+        # P2-1：同一指纹恢复后又在 24 小时内复发，只记日志不建票（patrol.log 里 78b95620a56e 在 21 小时内建了两张）
+        f = patrol.finding("alas:test", "WARNING", "t", "d", ["a"])
+        state = {"open": {}}
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"), \
+                patch.dict(os.environ, {patrol.FLAP_COOLDOWN_ENV: "1"}):
+            self.assertEqual(len(patrol.decide([f], state, NOW)), 1)
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 35))
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 45))
+            self.assertEqual(state["open"], {})
+            self.assertIn(f["fingerprint"], state["recovered_cooldown"])
+            self.assertEqual(patrol.decide([f], state, datetime(2026, 11, 23, 20, 55)), [])
+            self.assertNotIn(f["fingerprint"], state["recovered_cooldown"])
+            self.assertEqual(state["open"][f["fingerprint"]]["alerted_at"], NOW.isoformat(timespec="seconds"))
+            self.assertIn("冷却期内复发", (Path(directory) / "patrol.log").read_text(encoding="utf-8"))
+            # 再恢复再复发，仍在最初那次建票后的 24 小时内
+            patrol.decide([], state, datetime(2026, 11, 23, 21, 5))
+            patrol.decide([], state, datetime(2026, 11, 23, 21, 35))
+            self.assertEqual(patrol.decide([f], state, datetime(2026, 11, 24, 3, 0)), [])
+
+    def test_flap_after_cooldown_tickets_again(self):
+        f = patrol.finding("alas:test", "WARNING", "t", "d", ["a"])
+        state = {"open": {}}
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            self.assertEqual(len(patrol.decide([f], state, NOW)), 1)
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 35))
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 45))
+            later = NOW + timedelta(hours=patrol.COOLDOWN_HOURS, minutes=1)
+            self.assertEqual(len(patrol.decide([f], state, later)), 1)
+            self.assertEqual(state["recovered_cooldown"], {})
+
+    def test_flap_cooldown_is_per_fingerprint(self):
+        a = patrol.finding("alas:a", "WARNING", "a", "d", ["x"])
+        b = patrol.finding("alas:b", "WARNING", "b", "d", ["x"])
+        state = {"open": {}}
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            patrol.decide([a], state, NOW)
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 35))
+            patrol.decide([], state, datetime(2026, 11, 23, 20, 45))
+            self.assertEqual([x["key"] for x in patrol.decide([a, b], state, datetime(2026, 11, 23, 20, 55))],
+                             ["alas:b"])
+
+    def test_switch_off_ignores_existing_recovered_cooldown(self):
+        f = patrol.finding("alas:test", "WARNING", "t", "d", ["a"])
+        state = {"open": {}, "recovered_cooldown": {f["fingerprint"]: {"key": "alas:test",
+                                                                       "alerted_at": NOW.isoformat(timespec="seconds")}}}
+        with patch.dict(os.environ, {patrol.FLAP_COOLDOWN_ENV: "off"}):
+            self.assertEqual(len(patrol.decide([f], state, datetime(2026, 11, 23, 20, 55))), 1)
 
     def test_secrets_redacted(self):
         self.assertNotIn("abc123", patrol.sanitize("token=abc123 ok"))
