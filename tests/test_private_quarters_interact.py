@@ -5,17 +5,22 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 from module.exception import GameStuckError
+from module.handler.assets import POPUP_CANCEL, POPUP_CONFIRM
 from module.private_quarters.assets import (
     PRIVATE_QUARTERS_INTERACT,
     PRIVATE_QUARTERS_INTERACT_CHECK,
+    PRIVATE_QUARTERS_LOADING_CHECK,
     PRIVATE_QUARTERS_ROOM_BACK,
     PRIVATE_QUARTERS_ROOM_CHECK,
+    PRIVATE_QUARTERS_ROOM_SAFE_CLICK_AREA,
     PRIVATE_QUARTERS_ROOM_TARGET_CHECK_1,
     PRIVATE_QUARTERS_ROOM_TARGET_CHECK_2,
     PRIVATE_QUARTERS_ROOM_TARGET_CHECK_3,
     PRIVATE_QUARTERS_ROOM_TARGET_CLICK_AREA,
+    PRIVATE_QUARTERS_SHIP_AEGIR,
 )
 from module.private_quarters.private_quarters import PrivateQuarters
+from module.ui.page import page_private_quarters
 
 
 class PrivateQuartersInteractTests(unittest.TestCase):
@@ -142,6 +147,59 @@ class PrivateQuartersInteractTests(unittest.TestCase):
         self.task.device.click.assert_called()
         for args, _ in self.task.device.click.call_args_list:
             self.assertIs(args[0], PRIVATE_QUARTERS_ROOM_TARGET_CLICK_AREA)
+
+    def test_goto_room_check_requires_both_popup_buttons(self):
+        self.visible = {POPUP_CANCEL}
+        self.assertFalse(self.task._pq_goto_room_check())
+
+        self.visible = {POPUP_CANCEL, POPUP_CONFIRM}
+        self.assertTrue(self.task._pq_goto_room_check())
+
+        self.visible = {PRIVATE_QUARTERS_LOADING_CHECK}
+        self.assertTrue(self.task._pq_goto_room_check())
+
+    def test_goto_room_enter_aborts_when_download_popup_appears_after_loading(self):
+        # 还原真实的 _pq_goto_room_enter，模拟先闪过加载态再弹出缺失资源弹窗的场景
+        del self.task._pq_goto_room_enter
+        self.task.handle_popup_cancel = Mock(
+            side_effect=lambda name='', offset=None, interval=2: (
+                POPUP_CONFIRM in self.visible and POPUP_CANCEL in self.visible
+            )
+        )
+        self.visible = {page_private_quarters.check_button}
+        step = {'n': 0}
+
+        def screenshot():
+            self.screenshot()
+            step['n'] += 1
+            if step['n'] == 1:
+                # 第 1 帧：点击进入房间后先进入加载态，尚未弹出资源下载弹窗
+                self.visible = {PRIVATE_QUARTERS_LOADING_CHECK}
+            else:
+                # 第 2 帧：加载态结束后弹出资源缺失下载确认框
+                self.visible = {POPUP_CONFIRM, POPUP_CANCEL}
+
+        self.task.device.screenshot.side_effect = screenshot
+        self.assertFalse(self.task._pq_goto_room_enter('aegir'))
+        clicks = [args[0] for args, _ in self.task.device.click.call_args_list]
+        self.assertEqual(clicks, [PRIVATE_QUARTERS_SHIP_AEGIR])
+        self.assertNotIn(PRIVATE_QUARTERS_ROOM_SAFE_CLICK_AREA, clicks)
+
+    def test_handle_dialogue_enters_room_normally_without_download_popup(self):
+        self.task.handle_popup_cancel = Mock(return_value=False)
+        self.visible = set()
+        step = {'n': 0}
+
+        def screenshot():
+            self.screenshot()
+            step['n'] += 1
+            if step['n'] >= 2:
+                self.visible = {PRIVATE_QUARTERS_ROOM_CHECK}
+
+        self.task.device.screenshot.side_effect = screenshot
+        self.assertTrue(self.task._pq_handle_dialogue())
+        clicks = [args[0] for args, _ in self.task.device.click.call_args_list]
+        self.assertIn(PRIVATE_QUARTERS_ROOM_SAFE_CLICK_AREA, clicks)
 
 
 if __name__ == '__main__':

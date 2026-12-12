@@ -13,7 +13,7 @@ from module.base.runtime_params import (
 from module.config.utils import read_run_param
 from module.base.timer import Timer
 from module.base.utils import random_rectangle_vector
-from module.handler.assets import POPUP_CANCEL
+from module.handler.assets import POPUP_CANCEL, POPUP_CONFIRM
 from module.logger import logger
 from module.private_quarters.assets import *
 from module.ui.page import page_private_quarters
@@ -51,24 +51,27 @@ class PQInteract(UI):
 
         在大凤等舰船实装后对话偶尔会出现延迟卡顿，
         因此在进入房间及其他异常状态时均会调用此方法快速跳过对话。
+
+        Returns:
+            bool: 正常进入房间返回 True；若遇到下载资源弹窗并已取消返回 False。
         """
+        logger.hr("UI 点击")
+        click_timer = Timer(1.5, count=3)
+        confirm_timer = Timer(3, count=6).start()
+        for _ in self.loop(skip_first=False):
+            if self.handle_popup_cancel('PRIVATE_QUARTERS_DOWNLOAD_ASSET', offset=(20, 20)):
+                return False
 
-        # 辅助函数：延迟连击直到加载状态消失
-        def after_loading_state():
-            return not self.appear(PRIVATE_QUARTERS_LOADING_CHECK, offset=(20, 20))
+            if self.appear(PRIVATE_QUARTERS_ROOM_CHECK, offset=(20, 20)):
+                if confirm_timer.reached():
+                    return True
+            else:
+                confirm_timer.reset()
 
-        def additional():
-            return True
-
-        self.ui_click(
-            click_button=PRIVATE_QUARTERS_ROOM_SAFE_CLICK_AREA,
-            check_button=PRIVATE_QUARTERS_ROOM_CHECK,
-            appear_button=after_loading_state,
-            additional=additional,
-            confirm_wait=3,
-            offset=(20, 20),
-            retry_wait=1.5
-        )
+            if click_timer.reached() \
+                    and not self.appear(PRIVATE_QUARTERS_LOADING_CHECK, offset=(20, 20)):
+                self.device.click(PRIVATE_QUARTERS_ROOM_SAFE_CLICK_AREA)
+                click_timer.reset()
 
     def _pq_target_appear(self):
         """通过头顶气泡确认房间内的舰娘已就绪。
@@ -162,7 +165,8 @@ class PQInteract(UI):
         """
         if self.appear(PRIVATE_QUARTERS_LOADING_CHECK, offset=(20, 20)):
             return True
-        if self.appear(POPUP_CANCEL, offset=(20, 20)):
+        if self.appear(POPUP_CONFIRM, offset=(20, 20)) \
+                and self.appear(POPUP_CANCEL, offset=(20, 20)):
             return True
         return False
 
@@ -197,8 +201,10 @@ class PQInteract(UI):
             logger.error(f'[宿舍计划-互动] 无法进入 {target_title} 的房间，请先下载所需资源')
             return False
 
-        # 处理进入房间时的对话
-        self._pq_handle_dialogue()
+        # 处理进入房间时的对话；若加载后再弹出下载资源弹窗则取消并返回
+        if not self._pq_handle_dialogue():
+            logger.error(f'[宿舍计划-互动] 无法进入 {target_title} 的房间，请先下载所需资源')
+            return False
 
         # 检查好感度是否已满；满了退回主界面，由上层决定是否换人
         if self.appear(PRIVATE_QUARTERS_ROOM_TARGET_INTIMACY_MAX, offset=(20, 20)):
