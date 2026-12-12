@@ -23,6 +23,7 @@
 继承自 InfoHandler，可处理导航过程中的各种弹窗。
 """
 
+import cv2
 import numpy as np
 
 from module.base.button import Button
@@ -694,6 +695,10 @@ class UI(InfoHandler):
     _TENCENT_QQ_LOGIN_COLOR = (69, 125, 202)
     _TENCENT_LOGIN_COLOR_TOLERANCE = 35
     _TENCENT_LOGIN_MIN_RATIO = 0.45
+    _TENCENT_MODAL_QQ_AREA = (350, 322, 930, 368)
+    _TENCENT_MODAL_WECHAT_AREA = (350, 399, 930, 444)
+    _TENCENT_MODAL_TITLE_AREA = (320, 210, 960, 305)
+    _TENCENT_MODAL_MIN_RATIO = 0.85
 
     @staticmethod
     def _scaled_area_color_ratio(image, area, target_rgb, tolerance):
@@ -714,6 +719,19 @@ class UI(InfoHandler):
         matched = np.max(np.abs(crop_rgb - target), axis=2) <= tolerance
         return float(np.mean(matched))
 
+    def _is_tencent_login_modal(self, image) -> bool:
+        """居中弹窗遮罩会压暗 CRIWARE，三块色区均命中后用亮度模板确认标识。"""
+        for area, color, tolerance in (
+            (self._TENCENT_MODAL_QQ_AREA, (0, 151, 253), self._TENCENT_LOGIN_COLOR_TOLERANCE),
+            (self._TENCENT_MODAL_WECHAT_AREA, (42, 200, 100), self._TENCENT_LOGIN_COLOR_TOLERANCE),
+            (self._TENCENT_MODAL_TITLE_AREA, (255, 255, 255), 20),
+        ):
+            if self._scaled_area_color_ratio(image, area, color, tolerance) < self._TENCENT_MODAL_MIN_RATIO:
+                return False
+        if image.shape[:2] != (720, 1280):
+            image = cv2.resize(image, (1280, 720))
+        return LOGIN_CHECK.match_luma(image, offset=(30, 30))
+
     def is_tencent_channel_login_required(self) -> bool:
         """检测腾讯应用宝渠道服是否已登出并停在「微信登录 / QQ登录」选方式界面。
 
@@ -730,6 +748,8 @@ class UI(InfoHandler):
         image = getattr(self.device, 'image', None)
         if image is None:
             return False
+        if self._is_tencent_login_modal(image):
+            return True
         if not self.match_template_color(LOGIN_CHECK, offset=(30, 30)):
             return False
         wx_ratio = self._scaled_area_color_ratio(

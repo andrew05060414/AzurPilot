@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+import cv2
 import numpy as np
 
 import module.config.server as server
@@ -48,6 +49,14 @@ def build_tencent_expired_login_image(include_wechat=True, include_qq=True, incl
     return image
 
 
+def build_tencent_login_modal():
+    image = (load_image(LOGIN_CHECK.file) * 0.3).astype(np.uint8)
+    image[200:520, 302:978] = 255
+    image[317:375, 320:959] = (0, 151, 253)
+    image[394:450, 320:959] = (42, 200, 100)
+    return image
+
+
 def make_ui(cls=UI, image=None, package='com.tencent.tmgp.bilibili.blhx', server_name='cn'):
     ui = object.__new__(cls)
     ui.config = SimpleNamespace(
@@ -63,6 +72,26 @@ def make_ui(cls=UI, image=None, package='com.tencent.tmgp.bilibili.blhx', server
 
 
 class TencentChannelLoginDetectionTests(unittest.TestCase):
+    def test_centered_modal_with_dimmed_login_check(self):
+        image = build_tencent_login_modal()
+        for size in ((1280, 720), (1920, 1080), (960, 540)):
+            with self.subTest(size=size):
+                ui = make_ui(image=cv2.resize(image, size))
+                self.assertTrue(ui.is_tencent_channel_login_required())
+
+    def test_centered_modal_requires_title_both_buttons_and_login_check(self):
+        for name, region, color in (
+            ('title', np.s_[200:310, 302:978], 0),
+            ('qq', np.s_[317:375, 320:959], 255),
+            ('wechat', np.s_[394:450, 320:959], 255),
+            ('wrong_color', np.s_[317:375, 320:959], (42, 200, 100)),
+            ('criware', np.s_[620:, 1180:], 0),
+        ):
+            with self.subTest(case=name):
+                image = build_tencent_login_modal()
+                image[region] = color
+                self.assertFalse(make_ui(image=image).is_tencent_channel_login_required())
+
     def test_detects_wechat_and_qq_buttons_on_login_screen(self):
         ui = make_ui()
         self.assertTrue(ui.is_tencent_channel_login_required())
@@ -91,6 +120,8 @@ class TencentChannelLoginDetectionTests(unittest.TestCase):
             with self.subTest(package=package, server=server_name):
                 ui = make_ui(package=package, server_name=server_name)
                 self.assertFalse(ui.is_tencent_channel_login_required())
+                ui.device.image = build_tencent_login_modal()
+                self.assertFalse(ui.is_tencent_channel_login_required())
 
     def test_scaled_color_ratio_handles_1080p_without_error(self):
         image_720 = build_tencent_expired_login_image()
@@ -116,8 +147,15 @@ class TencentChannelLoginDetectionTests(unittest.TestCase):
 
 class TencentChannelLoginFlowTests(unittest.TestCase):
     def test_login_loop_raises_without_clicking_login_check(self):
-        login = make_ui(cls=LoginHandler)
-        expired_image = build_tencent_expired_login_image()
+        self.assert_login_stops(build_tencent_expired_login_image())
+
+    def test_centered_modal_stops_login_after_confirmation(self):
+        image = build_tencent_login_modal()
+        image[620:, 1180:] = load_image(LOGIN_CHECK.file)[620:, 1180:]
+        self.assert_login_stops(image)
+
+    def assert_login_stops(self, expired_image):
+        login = make_ui(cls=LoginHandler, image=expired_image)
         login.handle_cn_user_agreement = Mock(return_value=False)
         login.handle_popup_confirm = Mock(return_value=False)
         login.handle_urgent_commission = Mock(return_value=False)
@@ -131,10 +169,15 @@ class TencentChannelLoginFlowTests(unittest.TestCase):
             login.device.image = expired_image.copy()
 
         login.device.screenshot.side_effect = screenshot
-        with patch('module.base.timer.time', side_effect=lambda: clock[0]):
+        with (
+            patch('module.base.timer.time', side_effect=lambda: clock[0]),
+            patch('module.handler.login.logger.info') as info,
+        ):
             with self.assertRaises(ChannelAccountLoginRequiredError):
                 login._handle_app_login()
 
+        self.assertGreaterEqual(login.device.screenshot.call_count, 3)
+        self.assertNotIn(call('[登录] 登录成功'), info.call_args_list)
         login.device.click.assert_not_called()
 
     def test_transient_single_frame_does_not_abort_normal_login(self):
