@@ -321,8 +321,10 @@ class UI(InfoHandler):
         
         # 未知页面自动重启
         logger.warning("[UI] 检测到未知页面，尝试重启游戏")
+        from module.base.host_load import wait_host_not_busy
         from module.handler.login import LoginHandler
         login_handler = LoginHandler(config=self.config, device=self.device)
+        wait_host_not_busy(self.device)
         login_handler.device.app_stop()
         while login_handler.device.app_is_running():
             self.device.sleep(0.5)

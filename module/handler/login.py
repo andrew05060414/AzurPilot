@@ -31,6 +31,7 @@ _ = get_distribution
 
 import module.config.server as server
 from module.base.button import Button
+from module.base.host_load import wait_host_not_busy
 from module.base.runtime_params import (
     RESTART_FIRST_TRY_WAIT_SECONDS,
     RESTART_OBSERVE_INTERVAL,
@@ -776,6 +777,7 @@ class LoginHandler(UI):
             logger.info('[重启] app_stop/app_start 硬超时保护未启用，回退原有行为')
 
         clear_cache = getattr(self.config, 'Restart_ClearCache', False)
+        wait_host_not_busy(self.device)
         for i in range(restart_tries):
             logger.info(f"[重启] 应用重启尝试 {i + 1}/{restart_tries}...")
             # 启用硬超时时，用 _call_with_restart_deadline 包装 app_stop/app_start，
