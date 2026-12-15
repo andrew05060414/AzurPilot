@@ -253,7 +253,7 @@ class UI(InfoHandler):
 
         timeout = Timer(10, count=20).start()
         # 可选：现有兜底都无效时，让 VLM 在白名单内挑一个安全动作，每次故障最多几次
-        vlm = VlmRecover(self.config)
+        vlm = VlmRecover(getattr(self, 'config', None))
         while 1:
             if skip_first_screenshot:
                 skip_first_screenshot = False
