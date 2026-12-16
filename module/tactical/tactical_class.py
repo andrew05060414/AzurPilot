@@ -86,7 +86,11 @@ class ExpOnBookSelect(DigitCounter):
             for exp in [5800, 4400, 3200, 2200, 1400, 800, 400, 200, 100]:
                 if res := re.match(rf'^(\d+){exp}$', result):
                     # 10005800 -> 1000/5800
-                    new = f'{res.group(1)}/{exp}'
+                    current = res.group(1)
+                    # 410075800 -> 4100/5800，斜杠被识别成 7；当前经验不可能超过总量
+                    if current.endswith('7') and int(current) > exp:
+                        current = current[:-1]
+                    new = f'{current}/{exp}'
                     logger.info(f'[战术-经验] 教材选择经验结果 {result} 修正为 {new}')
                     result = new
                     break
@@ -370,7 +374,10 @@ class RewardTacticalClass(Dock):
             if str(book) != 'first':
                 self._tactical_book_select(book)
             else:
-                logger.info('[战术-选择] 选择第一本教材')
+                # `first` 取经验溢出过滤后的第一本，避免点回已被过滤掉的高阶教材
+                if self.books:
+                    first = self.books[0]
+                logger.info(f'[战术-选择] 选择第一本教材 {first}')
                 self._tactical_book_select(first)
             logger.info(f'[战术-选择] 点击开始课程 {TACTICAL_CLASS_START}')
             self.device.click(TACTICAL_CLASS_START)
@@ -388,25 +395,24 @@ class RewardTacticalClass(Dock):
         Returns:
             bool: 是否处理了急速训练
         """
-        slot = self.config.Tactical_RapidTrainingSlot
-        if slot == 'slot_1':
-            slot = 0
-        elif slot == 'slot_2':
-            slot = 1
-        elif slot == 'slot_3':
-            slot = 2
-        elif slot == 'slot_4':
-            slot = 3
+        setting = self.config.Tactical_RapidTrainingSlot
+        if setting == 'in_order':
+            # 1 号位不能快速完成（空闲、学完或满级）时依次轮到 2、3、4 号位
+            slots = [0, 1, 2, 3]
+        elif setting in ('slot_1', 'slot_2', 'slot_3', 'slot_4'):
+            slots = [int(setting[-1]) - 1]
         else:
             # do_not_use
             return False
 
-        offset = (slot * 220 - 20, -20, slot * 220 + 20, 20)
-        if self.appear(RAPID_TRAINING, offset=offset, interval=1):
-            self.device.click(RAPID_TRAINING)
-            # 清除间隔计时器以便快速进入教材选择
-            self.interval_clear(TACTICAL_CLASS_START, interval=2)
-            return True
+        for slot in slots:
+            offset = (slot * 220 - 20, -20, slot * 220 + 20, 20)
+            if self.appear(RAPID_TRAINING, offset=offset, interval=1):
+                logger.info(f'[战术-快速] 快速完成 {slot + 1} 号位')
+                self.device.click(RAPID_TRAINING)
+                # 清除间隔计时器以便快速进入教材选择
+                self.interval_clear(TACTICAL_CLASS_START, interval=2)
+                return True
 
         return False
 

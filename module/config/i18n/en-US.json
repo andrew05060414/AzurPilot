@@ -2893,7 +2893,8 @@
       "slot_1": "Slot 1",
       "slot_2": "Slot 2",
       "slot_3": "Slot 3",
-      "slot_4": "Slot 4"
+      "slot_4": "Slot 4",
+      "in_order": "In order: slot 1, then 2, 3, 4 when unavailable"
     },
     "SkillAutoSwitch": {
       "name": "Auto switch skill",
