@@ -417,6 +417,39 @@ class EmotionIntegrationTests(unittest.TestCase):
                 reloaded.reduce(1)
                 self.assertGreaterEqual(fleet.lower, 40)
 
+    def popup_handler(self, emotion, config, confirmed):
+        def withdraw():
+            raise CampaignEnd
+
+        return SimpleNamespace(
+            emotion=emotion, config=config, _map_battle=8,
+            handle_use_data_key=lambda: False, handle_popup_cancel=lambda name: True,
+            handle_popup_confirm=lambda name: confirmed.append(name) or True,
+            interval_reset=lambda button: None,
+            is_low_emotion_popup=lambda: True, _emotion_emergency_exit=withdraw)
+
+    def test_ignore_mode_still_stops_when_popup_contradicts_control_line(self):
+        # 2026-12-16 实机：calculate_ignore + 防绿脸，估算一直高于 40，
+        # 游戏却连续弹出红脸警告，脚本点了 28 次确认红脸出击。
+        clock, config, emotion = self.setup_tracker()
+        config.Emotion_Mode = 'calculate_ignore'
+        confirmed = []
+        with self.assertRaisesRegex(ScriptEnd, '心情清零并延时'):
+            InfoHandler.handle_combat_low_emotion(self.popup_handler(emotion, config, confirmed))
+        self.assertEqual([], confirmed)
+        self.assertEqual(0, config.Emotion_Fleet1Value)
+
+    def test_ignore_mode_confirms_popup_when_control_allows_red_face(self):
+        clock, config, emotion = self.setup_tracker()
+        config.Emotion_Mode = 'calculate_ignore'
+        config.Emotion_Fleet1Control = 'prevent_red_face'
+        config.Emotion_Fleet2Control = 'prevent_red_face'
+        emotion = production.Emotion(config)
+        confirmed = []
+        self.assertTrue(InfoHandler.handle_combat_low_emotion(
+            self.popup_handler(emotion, config, confirmed)))
+        self.assertEqual(['IGNORE_LOW_EMOTION'], confirmed)
+
     def test_red_popup_delays_until_full_map_can_run(self):
         clock, config, emotion = self.setup_tracker()
         reset_at = clock.now()

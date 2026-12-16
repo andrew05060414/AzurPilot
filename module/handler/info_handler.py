@@ -323,7 +323,9 @@ class InfoHandler(ModuleBase):
         """
         处理低情绪出击警告弹窗（红脸弹窗）。
 
-        - ignore 模式（含 calculate_ignore）：点击确认继续出击
+        - ignore 模式：点击确认继续出击
+        - calculate_ignore 模式：控制线为防止红脸时点击确认继续出击；
+          控制线不低于红脸警告线时按 calculate 模式保底处理
         - calculate 模式（不含 ignore）：正常不应出现红脸弹窗（已预检），
           若出现则视为异常，取消弹窗退出关卡、心情清零、延时任务
 
@@ -373,8 +375,11 @@ class InfoHandler(ModuleBase):
             return False
 
         # calculate 模式保底：正常不应出现红脸弹窗
-        # 若出现则可能是ALAS计算错误或用户手动操作，需异常处理
-        if self.emotion.is_calculate and not self.emotion.is_ignore:
+        # 若出现则可能是ALAS计算错误或用户手动操作，需异常处理。
+        # calculate_ignore 只在控制线本就允许红脸时无视弹窗；控制线高于红脸
+        # 警告线时出现弹窗说明估算偏高，同样走保底，避免红脸出击掉好感。
+        if self.emotion.is_calculate and (
+                not self.emotion.is_ignore or not self.emotion.low_emotion_popup_expected):
             if self.handle_popup_cancel('IGNORE_LOW_EMOTION'):
                 logger.warning('[心情-保底] 计算模式下出现红脸弹窗，'
                                '可能是AzurPilot计算错误或用户手动操作')

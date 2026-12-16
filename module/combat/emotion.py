@@ -41,6 +41,9 @@ DIC_LIMIT = {
     'prevent_yellow_face': 30, # 防止黄脸
     'prevent_red_face': 2,     # 防止红脸
 }
+# 游戏在舰队心情低于 30 时弹出红脸出击警告；控制线不低于此值时，
+# 计算正确就不会看到该弹窗。
+LOW_EMOTION_POPUP_LIMIT = 30
 
 
 class FleetEmotion:
@@ -342,6 +345,19 @@ class Emotion:
             bool: 是否为忽略模式。
         """
         return 'ignore' in self.config.Emotion_Mode
+
+    @property
+    def low_emotion_popup_expected(self):
+        """按控制线，红脸弹窗是否属于预期内（允许无视后出击）。
+
+        只有受管理舰队里有控制线低于红脸警告线（防止红脸）时，弹窗才可能是
+        正常出现；控制线都不低于警告线时，弹窗说明估算偏高，不能无视。
+
+        Returns:
+            bool: 弹窗是否预期内。
+        """
+        fleets = [self.public_fleet] if self.using_public else self.fleets
+        return any(fleet.limit < LOW_EMOTION_POPUP_LIMIT for fleet in fleets)
 
     def update(self):
         """更新情绪值。应在执行任何操作之前调用。"""
