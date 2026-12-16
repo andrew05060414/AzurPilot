@@ -1224,6 +1224,12 @@
     "TriggerTime": {
       "name": "Generation time",
       "help": "Time to generate the report in the game server time zone. Use HH:MM, for example 20:00."
+    },
+    "Style": {
+      "name": "Report style",
+      "help": "Cat: the default playful tone.\nInspection: plain report listing runs, anomalies, resources and up to 3 suggested adjustments.",
+      "cat": "Cat",
+      "inspection": "Inspection"
     }
   },
   "Optimization": {

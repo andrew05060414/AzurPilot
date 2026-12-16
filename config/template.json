@@ -120,7 +120,8 @@
     },
     "DailySummary": {
       "Enable": false,
-      "TriggerTime": "20:00"
+      "TriggerTime": "20:00",
+      "Style": "cat"
     },
     "Optimization": {
       "OcrDevice": "auto",
@@ -2524,6 +2525,7 @@
       "Mode": "calculate",
       "IgnoreShipwreck": false,
       "MinReserve": 0,
+      "VerifyByDock": false,
       "RecoveryWait": null,
       "Fleet1Value": 119,
       "Fleet1Record": "2020-01-01 00:00:00",

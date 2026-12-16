@@ -482,6 +482,9 @@ DailySummary:
   TriggerTime:
     value: "20:00"
     valuetype: str
+  Style:
+    value: cat
+    option: [cat, inspection]
 Optimization:
   OcrDevice:
     value: auto

@@ -613,6 +613,14 @@
         "type": "input",
         "value": "20:00",
         "valuetype": "str"
+      },
+      "Style": {
+        "type": "select",
+        "value": "cat",
+        "option": [
+          "cat",
+          "inspection"
+        ]
       }
     },
     "Optimization": {
@@ -14470,6 +14478,10 @@
           0,
           150
         ]
+      },
+      "VerifyByDock": {
+        "type": "checkbox",
+        "value": false
       },
       "RecoveryWait": {
         "type": "stored",

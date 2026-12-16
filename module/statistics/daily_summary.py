@@ -6,6 +6,7 @@ from module.base.runtime_params import DAILY_SUMMARY_KEEP_DAYS, DAILY_SUMMARY_LL
 import json
 import re
 import threading
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -19,7 +20,8 @@ from module.statistics.daily_summary_store import (
     DailySummaryStore,
     get_daily_summary_store,
 )
-from module.statistics.daily_summary_text import DAILY_SUMMARY_SYSTEM_PROMPT
+from module.statistics.daily_summary_health import collect_health
+from module.statistics.daily_summary_text import DAILY_SUMMARY_SYSTEM_PROMPT, system_prompt
 
 
 DAILY_SUMMARY_TITLE = 'AzurPilot <{config_name}> 每日总结'
@@ -262,6 +264,7 @@ class DailySummaryService:
             'llm_api_base': getattr(config, 'Error_LlmApiBase', ''),
             'llm_model': getattr(config, 'Error_LlmModel', ''),
             'onepush_config': getattr(config, 'Error_OnePushConfig', ''),
+            'style': getattr(config, 'DailySummary_Style', 'cat'),
         }
         with self._lock:
             self._active_periods.add(period_key)
@@ -455,6 +458,15 @@ class DailySummaryService:
             }
             quality_unavailable.append('侵蚀1专项未采集')
 
+        try:
+            health = collect_health(Path('./log'), self.instance, window_start, window_end)
+            if not health.get('available'):
+                quality_unavailable.append('运行日志未覆盖本周期')
+        except Exception as error:
+            logger.warning(f'[日报] 读取运行日志失败: {type(error).__name__}')
+            health = {'available': False}
+            quality_unavailable.append('运行日志未采集')
+
         facts = {
             'schema_version': 1,
             'window': {
@@ -470,6 +482,7 @@ class DailySummaryService:
             'resources': resources,
             'commission': commission,
             'cl1': cl1,
+            'health': health,
             'data_quality': {
                 'unavailable': quality_unavailable,
                 'warnings': quality_warnings,
@@ -497,7 +510,7 @@ class DailySummaryService:
                 response = client.chat.completions.create(
                     model=request['llm_model'],
                     messages=[
-                        {'role': 'system', 'content': DAILY_SUMMARY_SYSTEM_PROMPT},
+                        {'role': 'system', 'content': system_prompt(request.get('style'))},
                         {'role': 'user', 'content': user_content},
                     ],
                     timeout=60,
