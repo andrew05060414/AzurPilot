@@ -89,6 +89,18 @@ class RemoteControl:
 REMOTE = RemoteControl(os.environ.get("MAA_REMOTE_USER"))
 
 
+PROXY_HEADERS = ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "forwarded")
+
+
+def _local(request: Request) -> bool:
+    """MAA runs on this machine; refuse anything relayed by a tunnel or reverse proxy."""
+    from module.runtime.mcp_auth import is_loopback
+
+    if any(name in request.headers for name in PROXY_HEADERS):
+        return False
+    return bool(request.client) and is_loopback(request.client.host)
+
+
 async def _body(request: Request) -> dict:
     try:
         body = await request.json()
@@ -98,6 +110,8 @@ async def _body(request: Request) -> dict:
 
 
 async def _get_task(request: Request) -> Response:
+    if not _local(request):
+        return JSONResponse({"error": "local only"}, status_code=403)
     body = await _body(request)
     if not REMOTE.accepts(str(body.get("user", ""))):
         return JSONResponse({"error": "unknown user"}, status_code=403)
@@ -105,6 +119,8 @@ async def _get_task(request: Request) -> Response:
 
 
 async def _report_status(request: Request) -> Response:
+    if not _local(request):
+        return JSONResponse({"error": "local only"}, status_code=403)
     body = await _body(request)
     if not REMOTE.accepts(str(body.get("user", ""))):
         return JSONResponse({"error": "unknown user"}, status_code=403)

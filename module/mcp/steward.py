@@ -52,8 +52,20 @@ STEWARD_SPECS = (
              input_schema(), output_schema({'pending': {'type': 'array', 'items': {'type': 'object'}}}),
              readonly=True, idempotent=True),
 )
+MAA_OUTPUT = output_schema({'result': {'type': 'object'}})
+MAA_SPECS = (
+    ToolSpec('azurpilot_maa_status', 'maa_status',
+             '明日方舟 MAA 的远程控制状态：待取任务、最近结果、MAA 界面里的关卡计划和花费开关。',
+             input_schema(), MAA_OUTPUT, readonly=True, idempotent=True),
+    ToolSpec('azurpilot_maa_run_task', 'maa_run_task',
+             '让 MAA 按其界面配置运行一项白名单任务（Fight 可指定关卡如 1-7）。' + GATE_NOTE,
+             input_schema({'name': {'type': 'string', 'enum': ['Fight', 'Recruit', 'Infrast', 'Mall', 'Award']},
+                           'stage': {'type': 'string'}}, ['name']), MAA_OUTPUT),
+    ToolSpec('azurpilot_maa_stop', 'maa_stop', '停止 MAA 当前任务。' + GATE_NOTE,
+             input_schema(), MAA_OUTPUT),
+)
 STEWARD_BY_NAME = {**{name: TOOL_BY_NAME[name] for name in READ_TOOLS},
-                   **{spec.name: spec for spec in STEWARD_SPECS}}
+                   **{spec.name: spec for spec in STEWARD_SPECS + MAA_SPECS}}
 
 
 class StewardTools(Tools):
@@ -136,3 +148,29 @@ class StewardTools(Tools):
                    for op in self.steward.list_pending()]
         return ToolResult({'status': 'success', 'pending': pending},
                           f'{len(pending)} 项等待审批' + (f"：{brief(op['summary'] for op in pending)}" if pending else ''))
+
+    def maa_result(self, result):
+        if result.get('tier') == 'deny':
+            raise ApiError('POLICY_DENIED', result.get('reason', ''), {'rule': result.get('rule')})
+        if result.get('tier') == 'ask':
+            return ToolResult({'status': 'pending', 'result': result},
+                              f"需要 Andrew 批准，已提交审批单 {result.get('operation_id')}：{result.get('reason', '')}")
+        return ToolResult({'status': 'success', 'result': result}, f"已排队给 MAA：{result.get('queued')}")
+
+    def maa_guard(self):
+        if self.steward.disabled():
+            raise ApiError('DISABLED', '管家已被急停开关停用')
+
+    def tool_maa_status(self, arguments):
+        from module.steward import maa
+        return ToolResult({'status': 'success', 'result': maa.maa_status()}, 'MAA 状态已读取')
+
+    def tool_maa_run_task(self, arguments):
+        from module.steward import maa
+        self.maa_guard()
+        return self.maa_result(maa.maa_run_task(arguments['name'], arguments.get('stage')))
+
+    def tool_maa_stop(self, arguments):
+        from module.steward import maa
+        self.maa_guard()
+        return self.maa_result(maa.maa_stop())

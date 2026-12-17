@@ -22,7 +22,7 @@ def maa(monkeypatch, tmp_path):
 
 
 def poll(maa):
-    client = TestClient(Starlette(routes=maa.routes))
+    client = TestClient(Starlette(routes=maa.routes), client=("127.0.0.1", 50000))
     reply = client.post("/steward/maa/getTask", json={"user": "steward-test", "device": "dev-1"})
     assert reply.status_code == 200
     return reply.json()["tasks"]

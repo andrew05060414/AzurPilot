@@ -299,6 +299,8 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
         configure_auth(password, public_bind=bool(password))
         mcp_app = create_mcp_app(configs, runtime, manage_runtime=False)
         routes.append(Mount('/mcp', mcp_app))
+        from module.steward.maa import routes as maa_routes
+        routes.extend(maa_routes)
     if State.frontend_dev:
         from module.api.frontend_dev import FrontendDevProxy
         routes.append(Mount('/', FrontendDevProxy()))

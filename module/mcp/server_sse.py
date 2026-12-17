@@ -308,6 +308,21 @@ def steward_token():
     return token or None
 
 
+def start_steward_telegram():
+    """AZURPILOT_STEWARD_TELEGRAM=1 时在本进程启动 Telegram 审批（apply_pending 要和网关同进程）。"""
+    if os.environ.get("AZURPILOT_STEWARD_TELEGRAM", "").strip() != "1":
+        return
+    from module.steward import gate
+    from module.steward.telegram import TelegramApprover
+    try:
+        approver = TelegramApprover()
+    except Exception as error:
+        logger.warning(f"Steward Telegram disabled: {type(error).__name__}")
+        return
+    gate.set_approver(approver)
+    approver.start()
+
+
 def create_steward_app(tools):
     """管家专用 MCP 端点：独立令牌、独立传输与会话，工具集见 module.mcp.steward。"""
     server = Server("AzurPilot-Steward")
@@ -395,6 +410,7 @@ def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False)
     application.state.tools = tools
     if not legacy:
         application.mount("/steward", create_steward_app(StewardTools(tools)))
+        start_steward_telegram()
     application.mount("/", bound_app)
     return application
 
