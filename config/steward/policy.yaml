@@ -97,7 +97,7 @@ rules:
   - {game: arknights, task: "Toolbox-Gacha*", tier: deny, reason: 抽卡}
   - {game: arknights, key: "Fight.UseStone", tier: ask, reason: 消耗源石}
   - {game: arknights, key: "Fight.UseMedicine", tier: ask, reason: 消耗理智药}
-  - {game: arknights, key: "Fight.UseExpiringMedicine", tier: ask, reason: 消耗理智药}
+  - {game: arknights, key: "Fight.UseExpiringMedicine", tier: free, reason: 快过期的理智药，不用也会作废}
   - {game: arknights, key: "Recruit.UseExpedited", tier: ask, reason: 消耗加急许可}
   - {game: arknights, key: "Settings-Stage1", tier: free}
   - {game: arknights, task: "LinkStart-*", tier: free}
