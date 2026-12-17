@@ -1,0 +1,138 @@
+"""AI 管家专用的 MCP 工具集：只读工具加经网关判定的写工具，不含任何设备输入。"""
+from module.api.protocol import ApiError
+from module.mcp.registry import (ANY_JSON, INSTANCE, NEXT_STEP, REVISION, TOOL_BY_NAME, ToolSpec,
+                                 input_schema, object_schema, output_schema)
+from module.mcp.tools import ToolResult, Tools, brief
+from module.steward import ConfigChange, TaskChange
+from module.steward import gate
+from module.steward.audit import redact_values
+
+READ_TOOLS = ('azurpilot_list_instances', 'azurpilot_get_context', 'azurpilot_search_tasks',
+              'azurpilot_get_task_schema', 'azurpilot_get_config', 'azurpilot_get_logs',
+              'azurpilot_get_statistics', 'azurpilot_observe_device')
+GATE_NOTE = ('每项修改由服务端策略文件判定：禁止项整单拒绝（POLICY_DENIED），需审批项返回 status=pending '
+             '和 operation_id 并等待 Andrew 批准，其余直接执行并留审计。不要换说法重试被拒绝的修改。')
+DECISION = object_schema({
+    'target': {'type': 'string'}, 'tier': {'type': 'string', 'enum': ['free', 'ask', 'deny']},
+    'rule': {'type': ['string', 'null']}, 'reason': {'type': 'string'},
+}, ['target', 'tier', 'rule', 'reason'])
+GATED_OUTPUT = output_schema({
+    'instance': INSTANCE, 'revision': REVISION, 'dry_run': {'type': 'boolean'},
+    'changes': {'type': 'array', 'items': object_schema({
+        'path': {'type': 'string'}, 'before': ANY_JSON, 'after': ANY_JSON,
+    }, ['path', 'before', 'after'])},
+    'instance_status': {'type': 'string'},
+    'summary': {'type': 'string'}, 'expires_at': {'type': 'string'},
+    'decisions': {'type': 'array', 'items': DECISION},
+    'next_step': NEXT_STEP,
+}, pending=True)
+
+
+def without_request_id(name):
+    schema = TOOL_BY_NAME[name].input
+    properties = {key: value for key, value in schema['properties'].items() if key != 'request_id'}
+    return {**schema, 'properties': properties}
+
+
+STEWARD_SPECS = (
+    ToolSpec('azurpilot_patch_config', 'patch_config',
+             '修改一个或多个配置字段（先用 azurpilot_get_config 取 revision）。' + GATE_NOTE,
+             without_request_id('azurpilot_patch_config'), GATED_OUTPUT, destructive=True),
+    ToolSpec('azurpilot_set_task_schedule', 'set_task_schedule',
+             '设置任务的启用状态和下次运行时间（YYYY-MM-DD HH:mm:ss），至少提供一项。' + GATE_NOTE,
+             without_request_id('azurpilot_set_task_schedule'), GATED_OUTPUT, destructive=True),
+    ToolSpec('azurpilot_start_instance', 'start_instance',
+             '启动实例的调度进程；成功不表示任务已完成。' + GATE_NOTE,
+             input_schema({'instance': INSTANCE}, ['instance']), GATED_OUTPUT),
+    ToolSpec('azurpilot_stop_instance', 'stop_instance',
+             '停止实例的工作进程，会中断正在执行的任务。' + GATE_NOTE,
+             input_schema({'instance': INSTANCE}, ['instance']), GATED_OUTPUT, destructive=True),
+    ToolSpec('azurpilot_steward_list_pending', 'steward_list_pending',
+             '列出等待 Andrew 审批的操作；审批在手机上完成，本工具只读。',
+             input_schema(), output_schema({'pending': {'type': 'array', 'items': {'type': 'object'}}}),
+             readonly=True, idempotent=True),
+)
+STEWARD_BY_NAME = {**{name: TOOL_BY_NAME[name] for name in READ_TOOLS},
+                   **{spec.name: spec for spec in STEWARD_SPECS}}
+
+
+class StewardTools(Tools):
+    """与主端点共用配置、运行时和执行槽，但只暴露白名单工具，写操作全部经过网关。"""
+
+    def __init__(self, base: Tools, steward: gate.Steward = gate.STEWARD):
+        super().__init__(base.configs, base.runtime)
+        self.base = base
+        self.calls, self.devices, self.failed_devices = base.calls, base.devices, base.failed_devices
+        self.steward = steward
+        steward.azurlane_services = self.services
+
+    def services(self):
+        self.initialize()
+        return self.configs, self.runtime
+
+    def initialize(self):
+        self.base.initialize()
+        self.configs, self.runtime = self.base.configs, self.base.runtime
+
+    def definitions(self):
+        return [spec.as_tool() for spec in STEWARD_BY_NAME.values()]
+
+    def resolve(self, name):
+        return STEWARD_BY_NAME.get(name), None
+
+    def gated(self, instance, changes, revision=None, dry_run=False):
+        outcome = self.steward.submit('azurlane', instance, changes, revision=revision, dry_run=dry_run)
+        state = outcome['state']
+        if state == 'denied':
+            raise ApiError('POLICY_DENIED', '；'.join(outcome['reasons']), {'decisions': outcome['decisions']})
+        if state == 'disabled':
+            raise ApiError('DISABLED', outcome['reason'])
+        if state == 'limited':
+            raise ApiError('DAILY_LIMIT', outcome['reason'])
+        if state == 'pending':
+            payload = {'status': 'pending', 'instance': instance, 'operation_id': outcome['operation_id'],
+                       'summary': outcome['summary'], 'expires_at': outcome['expires_at'],
+                       'decisions': outcome['decisions'],
+                       'next_step': {'tool': 'azurpilot_steward_list_pending',
+                                     'reason': '等待 Andrew 审批，不要重复提交'}}
+            return ToolResult(payload, f"需要 Andrew 批准，已提交审批单 {outcome['operation_id']}：{outcome['summary']}")
+        result = outcome['result']
+        payload = {'status': 'success', 'instance': instance, 'dry_run': dry_run,
+                   'decisions': outcome['decisions'],
+                   **{key: result[key] for key in ('revision', 'changes', 'instance_status') if key in result}}
+        pairs = brief([f"{item['path']}: {item['before']!r} → {item['after']!r}"
+                       for item in result.get('changes', [])], 5)
+        verb = '校验通过，未写入' if dry_run else '已执行'
+        return ToolResult(payload, f'{verb}（策略允许）：{pairs or result.get("instance_status", "")}')
+
+    def tool_get_config(self, arguments):
+        result = super().tool_get_config(arguments)
+        result.payload['values'] = redact_values(result.payload['values'], result.payload['path'] or '')
+        return result
+
+    def tool_patch_config(self, arguments):
+        instance = arguments['instance']
+        data, _ = self.configs.read(instance)
+        changes = [ConfigChange('azurlane', item['path'], self.at_path(data, item['path']), item['value'])
+                   for item in arguments['changes']]
+        return self.gated(instance, changes, arguments['revision'], arguments.get('dry_run', False))
+
+    def tool_set_task_schedule(self, arguments):
+        self.configs.path(arguments['instance'])
+        change = TaskChange('azurlane', arguments['task'], arguments.get('enabled'), arguments.get('next_run'))
+        return self.gated(arguments['instance'], [change])
+
+    def tool_start_instance(self, arguments):
+        self.configs.path(arguments['instance'])
+        return self.gated(arguments['instance'], [TaskChange('azurlane', '@instance.start', True, None)])
+
+    def tool_stop_instance(self, arguments):
+        self.configs.path(arguments['instance'])
+        return self.gated(arguments['instance'], [TaskChange('azurlane', '@instance.stop', False, None)])
+
+    def tool_steward_list_pending(self, arguments):
+        pending = [{'operation_id': op.operation_id, 'game': op.game, 'instance': op.instance,
+                    'summary': op.summary, 'created_at': op.created_at, 'expires_at': op.expires_at}
+                   for op in self.steward.list_pending()]
+        return ToolResult({'status': 'success', 'pending': pending},
+                          f'{len(pending)} 项等待审批' + (f"：{brief(op['summary'] for op in pending)}" if pending else ''))

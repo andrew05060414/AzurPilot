@@ -1,0 +1,104 @@
+# AI 管家权限策略（PX-3171）。网关对每一项修改只按本文件判定，不看提示词。
+# 自上而下首个命中生效；key 用 fnmatch 匹配 Task.Group.Arg，task 匹配任务名。
+# Scheduler.Enable / Scheduler.NextRun 的修改按 task 规则判定。
+# tier: free 直接执行并审计，ask 交 Andrew 审批，deny 拒绝。未列出的一律 deny。
+version: 1
+default: deny
+limits:
+  daily_writes: 50       # 每天管家主动发起的写入（含提交审批）上限
+  pending_hours: 24      # 审批单过期时间
+
+rules:
+  # ---- deny：钻石消耗（Andrew 2026-12-16：钻石一律不花）----
+  - {game: azurlane, key: "ShopFrequent.GeneralShop.UseGems", tier: deny, reason: 消耗钻石}
+  - {game: azurlane, key: "ShopFrequent.GeneralShop.Refresh", tier: deny, reason: 刷新消耗钻石}
+  - {game: azurlane, key: "ShopOnce.MeritShop.Refresh", tier: deny, reason: 刷新消耗钻石}
+  - {game: azurlane, key: "PrivateQuarters.PrivateQuarters.BuyCake", tier: deny, reason: 消耗钻石}
+  # ---- deny：模拟器、密钥、推送、远程访问（不改分辨率与帧率）----
+  - {game: azurlane, key: "Alas.Emulator.*", tier: deny, reason: 模拟器连接设置只由 Andrew 修改}
+  - {game: azurlane, key: "Alas.EmulatorInfo.*", tier: deny, reason: 模拟器与远程访问设置只由 Andrew 修改}
+  - {game: azurlane, key: "Alas.EmulatorManagement.*", tier: deny, reason: 模拟器管理只由 Andrew 修改}
+  - {game: azurlane, key: "EmulatorManager.*", tier: deny, reason: 模拟器与远程访问设置只由 Andrew 修改}
+  - {game: azurlane, key: "Alas.Error.LlmApi*", tier: deny, reason: 密钥类设置}
+  - {game: azurlane, key: "*OnePush*", tier: deny, reason: 推送渠道配置含密钥}
+  - {game: azurlane, key: "*.PackageName", tier: deny, reason: 游戏包名只由 Andrew 修改}
+  - {game: azurlane, key: "*.Serial", tier: deny, reason: 设备串口只由 Andrew 修改}
+  - {game: azurlane, key: "*.GameSettings", tier: deny, reason: 游戏画面设置只由 Andrew 修改}
+  - {game: azurlane, key: "*RemoteSSH*", tier: deny, reason: 远程访问设置}
+  - {game: azurlane, key: "*.Remote*Command", tier: deny, reason: 远程访问设置}
+
+  # ---- ask：退役、拆解、倒油、建造、大世界商店与行动力 ----
+  - {game: azurlane, key: "General.Retirement.RetireMode", tier: ask, reason: 退役方式影响舰船去留}
+  - {game: azurlane, key: "General.OldRetire.*", tier: ask, reason: 退役范围影响舰船去留}
+  - {game: azurlane, key: "General.OneClickRetire.*", tier: ask, reason: 退役范围影响舰船去留}
+  - {game: azurlane, key: "BoxDisassemble.*", tier: ask, reason: 拆解装备箱不可撤销}
+  - {game: azurlane, key: "General.OilControl.*", tier: ask, reason: 倒油策略影响石油存量}
+  - {game: azurlane, key: "Gacha.*", tier: ask, reason: 建造卡池与数量消耗魔方和物资}
+  - {game: azurlane, key: "OpsiShop.OpsiShop.*", tier: ask, reason: 大世界商店购买清单}
+  - {game: azurlane, key: "OpsiGeneral.OpsiGeneral.BuyActionPointLimit", tier: ask, reason: 购买行动力消耗石油}
+  - {game: azurlane, key: "OpsiScheduling.OpsiScheduling.BuyActionPoint", tier: ask, reason: 购买行动力消耗石油}
+  - {game: azurlane, key: "ShopOnce.GuildShop.Refresh", tier: ask, reason: 刷新消耗舰队币}
+
+  # ---- free：日常可直接改的设置 ----
+  - {game: azurlane, key: "Research.Research.UseCube", tier: free, reason: 魔方可自由使用（Andrew 2026-12-16）}
+  - {game: azurlane, key: "Meowfficer.Meowfficer.BuyAmount", tier: free, bounds: {min: 0, max: 15}}
+  - {game: azurlane, key: "Alas.CoinRush.*", tier: free}
+  - {game: azurlane, key: "*.StopCondition.*", tier: free}
+  - {game: azurlane, key: "*.Campaign.Name", tier: free}
+  - {game: azurlane, key: "*.Campaign.Event", tier: free}
+  - {game: azurlane, key: "*.Campaign.Mode", tier: free}
+  - {game: azurlane, key: "*.Fleet.*", tier: free}
+  - {game: azurlane, key: "*.Submarine.*", tier: free}
+
+  # ---- 任务排期：花资源的任务要审批，普通刷图与日常可直接排 ----
+  - {game: azurlane, task: "Gacha", tier: ask, reason: 建造消耗魔方和物资}
+  - {game: azurlane, task: "Shipyard", tier: ask, reason: 科研船开发消耗物资}
+  - {game: azurlane, task: "ShopFrequent", tier: ask, reason: 商店购买}
+  - {game: azurlane, task: "ShopOnce", tier: ask, reason: 商店购买}
+  - {game: azurlane, task: "EventShop", tier: ask, reason: 活动商店购买}
+  - {game: azurlane, task: "OpsiShop", tier: ask, reason: 大世界商店购买}
+  - {game: azurlane, task: "PrivateQuarters", tier: ask, reason: 私人宿舍可能购买蛋糕}
+  - {game: azurlane, task: "Restart", tier: ask, reason: 重启游戏}
+  - {game: azurlane, task: "Main*", tier: free}
+  - {game: azurlane, task: "Event*", tier: free}
+  - {game: azurlane, task: "Raid*", tier: free}
+  - {game: azurlane, task: "Coalition*", tier: free}
+  - {game: azurlane, task: "GemsFarming", tier: free}
+  - {game: azurlane, task: "ThreeOilLowCost", tier: free}
+  - {game: azurlane, task: "Ambush11", tier: free}
+  - {game: azurlane, task: "Hospital", tier: free}
+  - {game: azurlane, task: "MaritimeEscort", tier: free}
+  - {game: azurlane, task: "WarArchives", tier: free}
+  - {game: azurlane, task: "OperationHandover", tier: free}
+  - {game: azurlane, task: "Hard", tier: free}
+  - {game: azurlane, task: "Exercise", tier: free}
+  - {game: azurlane, task: "LimitChallenge", tier: free}
+  - {game: azurlane, task: "Commission", tier: free}
+  - {game: azurlane, task: "Tactical", tier: free}
+  - {game: azurlane, task: "Research", tier: free}
+  - {game: azurlane, task: "Dorm", tier: free}
+  - {game: azurlane, task: "Meowfficer", tier: free}
+  - {game: azurlane, task: "Guild", tier: free}
+  - {game: azurlane, task: "Reward", tier: free}
+  - {game: azurlane, task: "Awaken", tier: free}
+  - {game: azurlane, task: "Secretary", tier: free}
+  - {game: azurlane, task: "Daily", tier: free}
+  - {game: azurlane, task: "Freebies", tier: free}
+  - {game: azurlane, task: "Minigame", tier: free}
+  - {game: azurlane, task: "Opsi*", tier: free}
+  - {game: azurlane, task: "Island*", tier: free}
+  - {game: azurlane, task: "StorageStatistics", tier: free}
+
+  # ---- 实例启停 ----
+  - {game: azurlane, task: "@instance.start", tier: free}
+  - {game: azurlane, task: "@instance.stop", tier: free}
+
+  # ---- 明日方舟（MAA，PX-3174）----
+  - {game: arknights, task: "Toolbox-Gacha*", tier: deny, reason: 抽卡}
+  - {game: arknights, key: "Fight.UseStone", tier: ask, reason: 消耗源石}
+  - {game: arknights, key: "Fight.UseMedicine", tier: ask, reason: 消耗理智药}
+  - {game: arknights, key: "Fight.UseExpiringMedicine", tier: ask, reason: 消耗理智药}
+  - {game: arknights, key: "Recruit.UseExpedited", tier: ask, reason: 消耗加急许可}
+  - {game: arknights, key: "Settings-Stage1", tier: free}
+  - {game: arknights, task: "LinkStart-*", tier: free}
+  - {game: arknights, task: "StopTask", tier: free}

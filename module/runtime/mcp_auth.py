@@ -12,12 +12,13 @@ ASGI 子应用，所以这里单独做一层。密钥复用 WebUI 密码（``--k
 独立运行的 MCP 进程。所有判定集中在 :func:`authorize`，ASGI 层只做转发。
 """
 from module.base.runtime_params import SESSION_DISCONNECT_GRACE_SECONDS, SESSION_MAX_ENTRIES, SESSION_TTL_SECONDS
+import ipaddress
 import logging
 import re
 import secrets
 import threading
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 from module.runtime.password_utils import is_webui_password_set
 
@@ -25,6 +26,9 @@ from module.runtime.password_utils import is_webui_password_set
 QUERY_KEY_NAMES = ("key", "api_key", "token")
 #: MCP 的 SSE 与消息端点及其允许的方法
 ROUTE_METHODS = {"/sse": "GET", "/messages": "POST"}
+
+#: 浏览器跨站请求只放行本机页面（如本机运行的 MCP Inspector）
+LOOPBACK_ORIGIN = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
 
 #: 各种凭据在日志中的出现形式及对应的脱敏结果
 _SENSITIVE_PATTERNS = (
@@ -277,7 +281,28 @@ def _purge_locked():
         _sessions.pop(session_id, None)
 
 
-def authorize(path: str, method: str, headers, query_string: bytes) -> tuple[bool, int | None]:
+def is_loopback(host) -> bool:
+    """主机名或地址是否指向本机。"""
+    if host in ("localhost", "::1"):
+        return True
+    try:
+        address = ipaddress.ip_address(str(host).strip("[]"))
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    return (mapped or address).is_loopback
+
+
+def local_origin(headers) -> bool:
+    """没有 Origin（非浏览器客户端）或 Origin 是本机页面时放行；``null`` 与外站一律拒绝。"""
+    for name, value in headers or ():
+        if bytes(name).decode("latin-1").strip().lower() == "origin":
+            return is_loopback(urlsplit(_decode_header_value(value).strip()).hostname)
+    return True
+
+
+def authorize(path: str, method: str, headers, query_string: bytes,
+              client_host: str | None = None) -> tuple[bool, int | None]:
     """判定一次 MCP HTTP 请求是否允许放行。
 
     Args:
@@ -285,6 +310,7 @@ def authorize(path: str, method: str, headers, query_string: bytes) -> tuple[boo
         method: HTTP 方法。
         headers: ASGI scope 的 headers。
         query_string: ASGI scope 的 query_string。
+        client_host: 对端地址；None 表示调用方未提供（单元测试），不做来源限制。
 
     Returns:
         tuple[bool, int | None]: (是否放行, 不放行时的建议 HTTP 状态码)。
@@ -301,7 +327,11 @@ def authorize(path: str, method: str, headers, query_string: bytes) -> tuple[boo
         return False, 503
 
     if not enabled():
-        # 未配置密码且只监听回环，与 WebUI 自身的暴露面一致。
+        # 无密码时只接受本机直连：WebUI 可能监听 0.0.0.0，跨站网页也能借浏览器打到本机端口。
+        if client_host is not None and not is_loopback(client_host):
+            return False, 403
+        if not local_origin(headers):
+            return False, 403
         return True, None
 
     if check(extract_credential(headers, query_string)):
