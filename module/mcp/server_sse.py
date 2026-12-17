@@ -5,7 +5,9 @@
 """
 
 import logging
+import os
 import re
+import secrets
 from contextvars import ContextVar
 from typing import Any, Dict, List
 
@@ -17,6 +19,7 @@ from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 
 from module.mcp.lifecycle import lifespan
+from module.mcp.steward import StewardTools
 from module.mcp.tools import Tools
 from module.runtime import mcp_auth
 from module.runtime.setting import State
@@ -63,6 +66,7 @@ SNIFF_BUFFER_LIMIT = 4096
 DENIED_MESSAGES = {
     401: "Unauthorized: 缺少或无效的凭据。MCP 复用 WebUI 密码，"
          "请携带 Authorization: Bearer <密码>、X-API-Key 或 ?key=<密码>。",
+    403: "Forbidden: 未设置访问密码时 MCP 只接受本机直连，不接受其他主机或跨站网页的请求。",
     405: "Method Not Allowed",
     503: "Service Unavailable: 监听公网但未配置访问密码，MCP 已禁用。"
          "请在 config/deploy.yaml 设置 Password 后重启。",
@@ -87,7 +91,7 @@ def configure_auth(key, public_bind=False):
     )
 
 
-def _sniff_session_id(message, buffer, captured):
+def _sniff_session_id(message, buffer, captured, register=mcp_auth.register_session):
     """从 SSE 出站消息中捕获 MCP 下发给客户端的 session_id。
 
     只用于"客户端只能在 URL 里填 key"的场景：这类客户端拿到的 POST 地址
@@ -110,7 +114,7 @@ def _sniff_session_id(message, buffer, captured):
     session_id = match.group(1).decode("ascii").lower()
     captured.append(session_id)
     buffer[0] = b""
-    mcp_auth.register_session(session_id)
+    register(session_id)
 
 
 async def _run_sse(scope, receive, send):
@@ -200,7 +204,7 @@ async def _send_not_found(send):
     })
 
 
-async def _send_denied(scope, send, status):
+async def _send_denied(scope, send, status, messages=DENIED_MESSAGES):
     """发送鉴权失败或服务未就绪的拒绝响应。
 
     刻意不返回 WWW-Authenticate：MCP 客户端会把该响应头判定为
@@ -211,7 +215,7 @@ async def _send_denied(scope, send, status):
         send: ASGI send 异步可调用对象。
         status (int): HTTP 状态码。
     """
-    body = DENIED_MESSAGES.get(status, "Forbidden").encode("utf-8")
+    body = messages.get(status, "Forbidden").encode("utf-8")
     client = scope.get("client") or ("unknown", 0)
     logger.warning(
         "[MCP] 拒绝请求 %s: %s %s from %s"
@@ -263,8 +267,9 @@ async def mcp_asgi_app(scope, receive, send):
         )
     )
 
+    client = scope.get("client") or (None, 0)
     allowed, status = mcp_auth.authorize(
-        path, method, scope.get("headers"), query_string
+        path, method, scope.get("headers"), query_string, client_host=client[0]
     )
     if not allowed:
         await _send_denied(scope, send, status)
@@ -279,6 +284,83 @@ async def mcp_asgi_app(scope, receive, send):
 
     else:
         await _send_not_found(send)
+
+
+STEWARD_TOKEN_ENV = "AZURPILOT_STEWARD_TOKEN"
+STEWARD_TOKEN_FILE_ENV = "AZURPILOT_STEWARD_TOKEN_FILE"
+STEWARD_DENIED = {
+    401: "Unauthorized: 管家端点需要管家专用令牌（Authorization: Bearer <令牌>）。",
+    405: "Method Not Allowed",
+    503: "Service Unavailable: 未配置管家令牌，管家端点已禁用。"
+         f"请设置环境变量 {STEWARD_TOKEN_ENV} 或 {STEWARD_TOKEN_FILE_ENV}。",
+}
+
+
+def steward_token():
+    """读取管家令牌：环境变量直给，或指向 D:\\Data\\secrets 下的文件；不写日志。"""
+    token = os.environ.get(STEWARD_TOKEN_ENV, "").strip()
+    if not token and os.environ.get(STEWARD_TOKEN_FILE_ENV):
+        try:
+            with open(os.environ[STEWARD_TOKEN_FILE_ENV], encoding="utf-8") as file:
+                token = file.read().strip()
+        except OSError:
+            logger.warning("[MCP] 管家令牌文件无法读取，管家端点保持禁用")
+    return token or None
+
+
+def create_steward_app(tools):
+    """管家专用 MCP 端点：独立令牌、独立传输与会话，工具集见 module.mcp.steward。"""
+    server = Server("AzurPilot-Steward")
+    transport = SseServerTransport("/messages")
+    sessions = set()
+
+    @server.list_tools()
+    async def list_steward_tools() -> List[Tool]:
+        return tools.definitions()
+
+    @server.call_tool(validate_input=False)
+    async def call_steward_tool(name: str, arguments: Dict[str, Any]) -> ToolResponse:
+        return await tools.call(name, arguments)
+
+    async def application(scope, receive, send):
+        if scope["type"] != "http":
+            return
+        route = mcp_auth.route_of(scope.get("path", ""))
+        if route is None:
+            await _send_not_found(send)
+            return
+        if scope.get("method") != mcp_auth.ROUTE_METHODS[route]:
+            await _send_denied(scope, send, 405, STEWARD_DENIED)
+            return
+        token = steward_token()
+        if not token:
+            await _send_denied(scope, send, 503, STEWARD_DENIED)
+            return
+        query_string = scope.get("query_string") or b""
+        credential = mcp_auth.extract_credential(scope.get("headers"), query_string)
+        authorized = credential is not None and secrets.compare_digest(
+            credential.encode("utf-8"), token.encode("utf-8"))
+        if not authorized and route == "/messages":
+            authorized = mcp_auth.extract_session_id(query_string) in sessions
+        if not authorized:
+            await _send_denied(scope, send, 401, STEWARD_DENIED)
+            return
+        if route == "/messages":
+            await transport.handle_post_message(scope, receive, send)
+            return
+        captured, buffer = [], [b""]
+
+        async def send_wrapper(message):
+            _sniff_session_id(message, buffer, captured, sessions.add)
+            await send(message)
+
+        try:
+            async with transport.connect_sse(scope, receive, send_wrapper) as (read_stream, write_stream):
+                await server.run(read_stream, write_stream, server.create_initialization_options())
+        finally:
+            sessions.difference_update(captured)
+
+    return application
 
 
 def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False):
@@ -307,10 +389,12 @@ def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False)
 
     application = Starlette(
         lifespan=lifespan if manage_runtime else None,
-        middleware=[Middleware(CORSMiddleware, allow_origins=["*"],
+        middleware=[Middleware(CORSMiddleware, allow_origin_regex=mcp_auth.LOOPBACK_ORIGIN,
                                allow_methods=["*"], allow_headers=["*"])],
     )
     application.state.tools = tools
+    if not legacy:
+        application.mount("/steward", create_steward_app(StewardTools(tools)))
     application.mount("/", bound_app)
     return application
 

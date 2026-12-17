@@ -201,6 +201,9 @@ class Tools:
     def definitions(self):
         return tool_definitions(self.allow_legacy)
 
+    def resolve(self, name):
+        return resolve(name, self.allow_legacy)
+
     def initialize(self):
         """在工作线程中按需惰性初始化配置服务和运行时服务。"""
         with self.initialize_lock:
@@ -274,7 +277,7 @@ class Tools:
 
     async def call(self, name, arguments):
         """执行工具并始终返回含结构化内容的 MCP CallToolResult。"""
-        spec, legacy = resolve(name, self.allow_legacy)
+        spec, legacy = self.resolve(name)
         if spec is None:
             return self.error_result(self.error_payload(
                 'UNKNOWN_TOOL', f'未知或当前端点未启用的工具：{name}'))
