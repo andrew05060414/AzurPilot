@@ -1130,6 +1130,22 @@ class PatrolTest(unittest.TestCase):
             self.assertEqual(self._maa_round(root, healthy, ["read timeout"], datetime(2026, 11, 23, 20, 45)), 0)
             self.assertEqual(len(healthy.active), 1, "上一轮失败没记进冷却，下一轮重试建出")
 
+    def test_webui_down_with_open_ticket_is_tracked_not_retried(self):
+        # PX-3083：旧票还开着时，webui_down 不能每轮 exit 1 重试刷屏。
+        server = self.FakeServer()
+        alert = patrol.finding("alas:webui_down", "ERROR", "[AzurPilot] ALAS WebUI 健康探针失败", "d", ["a"])
+        server.active[alert["title"]] = "PX-3083"
+        state = {"open": {}}
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"), \
+                patch.object(patrol.subprocess, "run", side_effect=server.run):
+            def deliver(f):
+                patrol.post(f, False, Path(directory))
+
+            patrol.decide([alert], state, NOW, deliver)
+            patrol.decide([alert], state, NOW + timedelta(minutes=30), deliver)
+        self.assertEqual(len(server.calls), 1)
+        self.assertIn(alert["fingerprint"], state["open"])
+
     def test_duplicate_on_instance_alert_still_fails(self):
         # 实例级标题不含实例名，duplicate 不能当已跟踪吞掉
         result = patrol.subprocess.CompletedProcess(

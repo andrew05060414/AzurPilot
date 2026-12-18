@@ -1003,9 +1003,9 @@ def post(f: dict[str, Any], dry_run: bool, state_dir: Path) -> None:
     if r.returncode != 0:
         reason = sanitize(" ".join((r.stderr or "").split()))[:STDERR_SUMMARY_CHARS]
         duplicate = ACTIVE_DUPLICATE_RE.search(reason)
-        if duplicate and f["key"].startswith("maa:err:"):
-            # 同一分组冷却到期时旧票还开着：那张票就在跟踪这件事，记一笔照常进入冷却，不每轮 exit 1 重试。
-            # 只认 maa:err（标题按分组唯一）；实例级标题不含实例名，吞掉会静默另一个实例的真故障。
+        if duplicate and (f["key"].startswith("maa:err:") or f["key"] == "alas:webui_down"):
+            # 旧票还开着：那张票就在跟踪这件事，记一笔照常进入冷却，不每轮 exit 1 重试。
+            # 只认标题本机唯一的告警（maa:err 按分组、本机唯一的 WebUI）；实例级标题不含实例名，吞掉会静默另一个实例的真故障。
             log(f"已有活跃同标题票 {duplicate.group(1)}，视为已跟踪 {f['fingerprint']} {f['title']}")
             return
         raise PatrolCommandError(f"multica issue create exit {r.returncode}" + (f": {reason}" if reason else ""))
