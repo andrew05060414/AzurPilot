@@ -290,6 +290,9 @@ class RewardTacticalClass(Dock):
         Args:
             book (Book): 目标教材对象
             skip_first_screenshot (bool): 是否跳过首次截图
+
+        Returns:
+            bool: 是否已选中；弹窗盖住选书页时返回 False，交回外层处理弹窗
         """
         logger.info(f'[战术-教材] 选择教材 {book}')
         interval = Timer(2, count=6)
@@ -301,7 +304,12 @@ class RewardTacticalClass(Dock):
 
             # End
             if book.check_selected(self.device.image):
-                break
+                return True
+            # 急速训练学完后「是否继续学习」可能晚一步弹出，隔着弹窗点不到教材
+            if self.appear(POPUP_CANCEL, offset=self._popup_offset) \
+                    and self.appear(POPUP_CONFIRM, offset=self._popup_offset):
+                logger.info('[战术-教材] 出现弹窗，先处理弹窗')
+                return False
 
             if interval.reached():
                 self.device.click(book.button)
@@ -358,7 +366,8 @@ class RewardTacticalClass(Dock):
         # 确保第一本教材被选中
         # 对于较慢的电脑，选中状态可能已改变
         first = self.books[0]
-        self._tactical_book_select(first)
+        if not self._tactical_book_select(first):
+            return True
 
         # 应用经验溢出过滤，会修改 self.books
         self._tactical_books_filter_exp()
@@ -372,13 +381,15 @@ class RewardTacticalClass(Dock):
         if books:
             book = books[0]
             if str(book) != 'first':
-                self._tactical_book_select(book)
+                selected = self._tactical_book_select(book)
             else:
                 # `first` 取经验溢出过滤后的第一本，避免点回已被过滤掉的高阶教材
                 if self.books:
                     first = self.books[0]
                 logger.info(f'[战术-选择] 选择第一本教材 {first}')
-                self._tactical_book_select(first)
+                selected = self._tactical_book_select(first)
+            if not selected:
+                return True
             logger.info(f'[战术-选择] 点击开始课程 {TACTICAL_CLASS_START}')
             self.device.click(TACTICAL_CLASS_START)
             return True

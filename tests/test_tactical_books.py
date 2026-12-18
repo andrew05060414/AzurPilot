@@ -1,8 +1,10 @@
 """战术学院选书与快速完成的回归，构造内存实例，不连接设备。"""
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from module.base.utils import load_image
 from module.map.map_grids import SelectedGrids
 from module.tactical.tactical_class import SKILL_EXP, RewardTacticalClass
 
@@ -36,7 +38,7 @@ def books_choose(books, tactical_filter, exp_ocr):
     instance.books = SelectedGrids(books)
     instance._tactical_books_get = Mock(return_value=True)
     selected = []
-    instance._tactical_book_select = lambda book, **kw: selected.append(str(book))
+    instance._tactical_book_select = lambda book, **kw: selected.append(str(book)) or True
     with patch.object(SKILL_EXP, 'ocr', return_value=exp_ocr):
         instance._tactical_books_choose()
     return selected[-1]
@@ -57,6 +59,21 @@ class TestBooksChoose(unittest.TestCase):
     def test_filter_hit_unchanged(self):
         chosen = books_choose(self.BOOKS, 'SameBlueT4 > SameT3 > first', (100, 5700, 5800))
         self.assertEqual(chosen, 'Red_T3_Exp')
+
+
+class TestBookSelectPopup(unittest.TestCase):
+    def test_continue_study_popup_is_not_clicked_through(self):
+        # 2026-12-17 实机：「学习完成，是否继续学习」盖住选书页，隔着弹窗连点教材直到 GameTooManyClickError
+        instance = object.__new__(RewardTacticalClass)
+        instance.config = SimpleNamespace()
+        instance.interval_timer = {}
+        image = load_image(str(Path(__file__).parent / 'fixtures' / 'tactical_continue_popup' / 'popup.png'))
+        click = Mock(side_effect=[None, None, RuntimeError('隔着弹窗连点教材')])
+        instance.device = SimpleNamespace(image=image, click=click, screenshot=lambda: None,
+                                          stuck_record_add=lambda button: None)
+        book = SimpleNamespace(check_selected=lambda image: False, button=None)
+        self.assertFalse(instance._tactical_book_select(book))
+        click.assert_not_called()
 
 
 class TestExpOcr(unittest.TestCase):
