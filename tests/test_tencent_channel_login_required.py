@@ -603,6 +603,7 @@ class SchedulerAccountLoginHandlingTests(unittest.TestCase):
         runtime.mode = 'takeover'
         runtime.recovery_requested = False
         runtime.fault = ''
+        runtime.fault_retry_at = None
         runtime.load_program = Mock(return_value=False)
         runtime.attach = Mock()
         runtime.context = Mock(return_value={})

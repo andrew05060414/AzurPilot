@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from multiprocessing import Process
+from multiprocessing.reduction import ForkingPickler
 from typing import Dict, List, Union
 
 import inflection
@@ -61,6 +62,26 @@ def prepare_statistics(config_directory=None) -> None:
     initialize(config_directory)
 
 
+class _WorkerMessageQueue:
+    """仅在可信的 worker 与 WebUI 两端编解码，Manager 只转发字节。
+
+    保留同步 put 和退出后排空语义；中转进程不再导入 Rich、任务事件
+    及其依赖，也无需重建并再次序列化整张日志表格。
+    """
+
+    def __init__(self, proxy):
+        self._proxy = proxy
+
+    def put(self, message):
+        self._proxy.put(ForkingPickler.dumps(message).tobytes())
+
+    def get(self, timeout=None):
+        return ForkingPickler.loads(self._proxy.get(timeout=timeout))
+
+    def get_nowait(self):
+        return ForkingPickler.loads(self._proxy.get_nowait())
+
+
 class ProcessManager:
     """单个 Alas 配置实例的进程生命周期管理器。
 
@@ -90,7 +111,8 @@ class ProcessManager:
             config_name: 配置实例名称。
         """
         self.config_name = config_name
-        self._renderable_queue: queue.Queue[ConsoleRenderable | TaskEvent | ExitEvent] = State.manager.Queue()
+        # The cross-process queue is created only when a run starts. Constructor runs under _managers_lock.
+        self._renderable_queue: queue.Queue | _WorkerMessageQueue = queue.Queue()
         self._preview_queue = None
         self._program_queue = None
         self.program_state = None
@@ -212,7 +234,7 @@ class ProcessManager:
                         self.exit_result = None
                         self.program_state = None
                         # 每轮独立队列，旧读线程不会消费新 worker 的事件。
-                        self._renderable_queue = State.manager.Queue()
+                        self._renderable_queue = _WorkerMessageQueue(State.manager.Queue())
                         self._queue_lock = threading.Lock()
                     self._preview_queue = State.manager.Queue(maxsize=2)
                     self._program_queue = State.manager.Queue(maxsize=2)
@@ -233,6 +255,7 @@ class ProcessManager:
                     process = Process(
                         target=ProcessManager.run_process,
                         args=args,
+                        kwargs={"low_memory": State.low_memory},
                     )
                     self._process = process
                     try:
@@ -700,15 +723,28 @@ class ProcessManager:
         Returns:
             int: 1=运行中, 2=停止, 3=异常, 4=更新中。
         """
+        return self._read_state(snapshot=False)
+
+    def display_state(self) -> int:
+        """UI reads never drain a Manager proxy. The log thread delivers final events."""
+        return self._read_state(snapshot=True)
+
+    def _read_state(self, *, snapshot: bool) -> int:
         override_state = self._get_state_override()
         if override_state is not None:
             return override_state
         # 整轮读取保持生命周期锁，避免把旧句柄退出码用于新轮事件。
         with self._get_lifecycle_lock(self.config_name):
             process = self._process
-            if self.alive:
+            if snapshot:
+                if self._is_process_alive(process):
+                    return 1
+                # A detached worker needs identity verification before being shown as running.
+                if process is None and State.process_registry and self.config_name in State.process_registry and self.alive:
+                    return 1
+            elif self.alive:
                 return 1
-            if self.run_id is not None:
+            if not snapshot and self.run_id is not None:
                 self._drain_worker_queue(self._renderable_queue, self.run_id)
             with self._runtime_lock:
                 if self.exit_result == WorkerResult.MANUAL_STOP:
@@ -771,13 +807,15 @@ class ProcessManager:
     def run_process(
         config_name: str,
         func: str,
-        q: queue.Queue[ConsoleRenderable | TaskEvent | ExitEvent],
+        q: queue.Queue | _WorkerMessageQueue,
         e: threading.Event | None = None,
         preview_queue=None,
         run_id: str = None,
         account_key=None,
         program_queue=None,
         business_directory=None,
+        *,
+        low_memory: bool = False,
     ) -> None:
         """工作子进程的主入口点函数。
 
@@ -792,6 +830,7 @@ class ProcessManager:
             run_id: 运行轮次 ID。
             account_key: 解密注入的账号密钥。
             business_directory: 父进程实际使用的普通总库目录。
+            low_memory: 本轮本地 OCR 使用 CPU，不写回用户的设备设置。
         """
         from module.runtime.worker_events import initialize
 
@@ -802,6 +841,8 @@ class ProcessManager:
             from module.runtime.account_vault import vault
             vault.keys[config_name] = account_key
         result = WorkerResult.ERROR
+        previous_cpu_ocr = State.worker_cpu_ocr
+        State.worker_cpu_ocr = low_memory
         try:
             if business_directory is not None:
                 prepare_statistics(business_directory)
@@ -813,6 +854,7 @@ class ProcessManager:
         except Exception as exc:
             logger.exception(exc)
         finally:
+            State.worker_cpu_ocr = previous_cpu_ocr
             q.put(ExitEvent(run_id, result))
 
     @staticmethod

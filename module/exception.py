@@ -105,6 +105,10 @@ class StorageStatisticsError(Exception):
     """仓库识别或提交失败；保留旧数据，不重启模拟器掩盖识别问题。"""
 
 
+class WarArchivesEntranceNotFoundError(Exception):
+    """作战档案列表中未能定位所选活动，延后本任务而不重启游戏。"""
+
+
 class ScriptError(Exception):
     """脚本逻辑错误。
 
@@ -217,6 +221,9 @@ class GameClientUpdateRequiredError(RequestHumanTakeover):
                 message = '点击更新确认后前台跳转至外部更新页面，游戏客户端需要强制更新，请手动下载安装新版本'
         super().__init__(message)
 
+
+class FleetRotationBlocked(FleetManagementError):
+    """出击前换船或恢复未完成，需要检查，但不应触发调度重启。"""
 
 
 class AutoSearchSetError(Exception):

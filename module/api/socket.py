@@ -3,8 +3,12 @@ import asyncio
 import contextlib
 import json
 import secrets
+import sys
+import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -49,6 +53,11 @@ class Gateway:
             self.router.access_password = self.password
         self.connections = 0
         self.data_connections = 0
+        # DNS / Git calls can outlive their client. Keep them out of both the shared
+        # semaphore and asyncio's default executor, even after a socket disconnects.
+        self.probe_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='update-probe')
+        self.probe_future = None
+        self.instances_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='instances')
         self.workers = asyncio.Semaphore(8)
         self.data_workers = asyncio.Semaphore(4)
         self.failures = OrderedDict()
@@ -178,6 +187,7 @@ class Session:
         self.sequence = 0
         self.cache = {}
         self.responses = OrderedDict()
+        self.background_reads = {}
         self.log_cursor = 0
         self.logs_initialized = False
         self.window = time.monotonic()
@@ -228,6 +238,8 @@ class Session:
     async def writer(self):
         """消息发送循环任务，持续从队列读取并向客户端发送 JSON 数据。"""
         while True:
+            # 空闲连接不应一直持有上一份报表、编码后的完整字节和最后一个分片。
+            message = payload = part = None
             message = await self.queue.get()
             if message.get('previewSlot'):
                 message, self.preview_pending = self.preview_pending, None
@@ -284,19 +296,87 @@ class Session:
             # ASGI 服务器可能在客户端退出时取消整个会话作用域。
             # 屏蔽外层取消，确保收发任务实际结束后再归还连接槽位。
             with anyio.CancelScope(shield=True):
+                tasks.extend(task for _, task in self.background_reads.values())
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
                 with contextlib.suppress(RuntimeError):
                     await self.ws.close()
 
+    async def dispatch_worker(self, request):
+        method = request.method
+        local = is_local_request(self.ws)
+        worker = None
+
+        def dispatch():
+            nonlocal worker
+            worker = threading.get_ident()
+            try:
+                return self.gateway.router.dispatch(method, request.params, local=local)
+            finally:
+                worker = None
+
+        def report_wait():
+            # Log code locations only. Never log arguments, URLs, tokens or frame locals.
+            frame = sys._current_frames().get(worker) if worker is not None else None
+            locations = []
+            while frame and len(locations) < 12:
+                locations.append(f'{Path(frame.f_code.co_filename).name}:{frame.f_lineno}:{frame.f_code.co_name}')
+                frame = frame.f_back
+            logger.warning(f'API {method} 等待超过 10 秒: {" <- ".join(locations) or "等待执行槽位"}')
+
+        timer = None
+        if method in ('announcement.get', 'updater.status', 'updater.apply', 'instances.list', 'overview.get',
+                      'logs.get', 'scheduler.start', 'scheduler.stop'):
+            timer = asyncio.get_running_loop().call_later(10, report_wait)
+        try:
+            if method == 'updater.status':
+                previous = self.gateway.probe_future
+                if previous is not None and not previous.done():
+                    raise ApiError('UPDATE_BUSY', '正在查询更新状态')
+                job = self.gateway.probe_executor.submit(copy_context().run, dispatch)
+                self.gateway.probe_future = job
+                return await asyncio.wrap_future(job)
+            if method == 'instances.list':
+                return await asyncio.get_running_loop().run_in_executor(
+                    self.gateway.instances_executor, copy_context().run, dispatch)
+            if method == 'announcement.get':
+                return await asyncio.to_thread(dispatch)
+            async with self.workers:
+                return await asyncio.to_thread(dispatch)
+        finally:
+            if timer:
+                timer.cancel()
+
+    async def background_reply(self, request):
+        """Keep the reader available while optional WAN requests run."""
+        try:
+            result = await self.dispatch_worker(request)
+            reply = response(request.id, result)
+        except ValidationError:
+            reply = failure(request.id, ApiError('INVALID_PARAMS', '请求格式或参数不正确'))
+        except ApiError as exc:
+            reply = failure(request.id, exc)
+        except Exception:
+            logger.exception(f'{request.method} 查询失败')
+            reply = failure(request.id, ApiError('INTERNAL_ERROR', '查询失败'))
+        self.background_reads.pop(request.method, None)
+        self.remember_request(request.id)
+        await self.enqueue(reply)
+
+    def remember_request(self, request_id):
+        self.responses[request_id] = True
+        if len(self.responses) > 128:
+            self.responses.popitem(last=False)
+
     async def reader(self):
         """消息读取与分发协程，持续解析客户端请求并入队响应。"""
         while True:
+            # 等下一条消息前释放上传内容和响应；排队中的消息由发送队列持有。
+            raw = decoded = request = params = result = reply = None
             raw = await asyncio.wait_for(receive(self.ws, self.channel is not None),
                                          timeout=60 if self.authorized else 30)
             request_id = None
-            decoded = None
             try:
                 size = len(raw)
                 if size > REQUEST_BYTES:
@@ -321,7 +401,7 @@ class Session:
                 request_id = request.id
                 if request.method == 'accounts.manage' and not self.gateway.is_local(self.ws) and self.ws.url.scheme != 'wss':
                     raise ApiError('TLS_REQUIRED', '远程账号操作必须通过 HTTPS/WSS 连接')
-                if request_id in self.responses:
+                if request_id in self.responses or any(request_id == rid for rid, _ in self.background_reads.values()):
                     raise ApiError('DUPLICATE_REQUEST', '请求 ID 已使用，请检查状态后使用新 ID')
                 if request.method == 'auth.launcher':
                     if self.channel == 'data':
@@ -377,9 +457,15 @@ class Session:
                                 wrong_channel = method is not None and method.data_channel
                             if wrong_channel:
                                 raise ApiError('WRONG_CHANNEL', '请在对应的 WebSocket 通道调用此方法')
-                        async with self.workers:
-                            result = await asyncio.to_thread(self.gateway.router.dispatch, request.method, request.params,
-                                                             local=is_local_request(self.ws))
+                        if request.method in ('updater.status', 'announcement.get'):
+                            if request.method in self.background_reads:
+                                if request.method == 'updater.status':
+                                    raise ApiError('UPDATE_BUSY', '正在查询更新状态')
+                                raise ApiError('ANNOUNCEMENT_BUSY', '正在查询公告')
+                            self.background_reads[request.method] = (
+                                request_id, asyncio.create_task(self.background_reply(request)))
+                            continue
+                        result = await self.dispatch_worker(request)
                 reply = response(request_id, result)
             except ValidationError as exc:
                 # 错误详情不包含输入，避免密码或私有配置被回显。
@@ -396,9 +482,7 @@ class Session:
                     logger.exception('WebSocket API 执行失败')
                 reply = failure(request_id, ApiError('INTERNAL_ERROR', '服务暂时无法完成请求，请检查服务日志'))
             if request_id:
-                self.responses[request_id] = True
-                if len(self.responses) > 128:
-                    self.responses.popitem(last=False)
+                self.remember_request(request_id)
             await self.enqueue(reply)
 
     async def producer(self):
@@ -574,7 +658,9 @@ class Session:
         loop = asyncio.get_running_loop()
 
         def changed(instance):
-            if instance == self.subscription.instance and not loop.is_closed():
+            subscription = self.subscription
+            if (self.authorized and 'preview' in subscription.topics
+                    and instance == subscription.instance and not loop.is_closed()):
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(self.preview_changed.set)
 
@@ -586,8 +672,7 @@ class Session:
                 subscription = self.subscription
                 if not self.authorized or 'preview' not in subscription.topics:
                     continue
-                frame = hub.get(subscription.instance)
-                await self.event('preview', frame)
+                await self.event('preview', hub.get(subscription.instance))
         finally:
             hub.unsubscribe(changed)
 
