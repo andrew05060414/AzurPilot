@@ -64,8 +64,19 @@ MAA_SPECS = (
     ToolSpec('azurpilot_maa_stop', 'maa_stop', '停止 MAA 当前任务。' + GATE_NOTE,
              input_schema(), MAA_OUTPUT),
 )
+OKM_SPECS = (
+    ToolSpec('azurpilot_okm_status', 'okm_status',
+             'OK脚本管家（多游戏脚本队列）的只读状态：是否在运行、已添加的项目和哪些加入了队列、'
+             '定时计划数、上次跑完队列的日期、今天各日志的最后几行。',
+             input_schema(), MAA_OUTPUT, readonly=True, idempotent=True),
+    ToolSpec('azurpilot_okm_run_queue', 'okm_run_queue',
+             '让 OK脚本管家按界面里「加入队列」的项目和顺序跑一遍队列（管家没开会先打开）。'
+             '只负责启动，跑没跑完用 azurpilot_okm_status 看。队列里有本 AzurPilot 且调度器正在运行时拒绝，'
+             '避免两个调度器抢同一份配置。' + GATE_NOTE,
+             input_schema(), GATED_OUTPUT),
+)
 STEWARD_BY_NAME = {**{name: TOOL_BY_NAME[name] for name in READ_TOOLS},
-                   **{spec.name: spec for spec in STEWARD_SPECS + MAA_SPECS}}
+                   **{spec.name: spec for spec in STEWARD_SPECS + MAA_SPECS + OKM_SPECS}}
 
 
 class StewardTools(Tools):
@@ -92,8 +103,8 @@ class StewardTools(Tools):
     def resolve(self, name):
         return STEWARD_BY_NAME.get(name), None
 
-    def gated(self, instance, changes, revision=None, dry_run=False):
-        outcome = self.steward.submit('azurlane', instance, changes, revision=revision, dry_run=dry_run)
+    def gated(self, instance, changes, revision=None, dry_run=False, game='azurlane'):
+        outcome = self.steward.submit(game, instance, changes, revision=revision, dry_run=dry_run)
         state = outcome['state']
         if state == 'denied':
             raise ApiError('POLICY_DENIED', '；'.join(outcome['reasons']), {'decisions': outcome['decisions']})
@@ -174,3 +185,22 @@ class StewardTools(Tools):
         from module.steward import maa
         self.maa_guard()
         return self.maa_result(maa.maa_stop())
+
+    def tool_okm_status(self, arguments):
+        from module.steward import okmanager
+        result = okmanager.status()
+        queued = [item['id'] for item in result['projects'] if item['queued']]
+        state = '运行中' if result['running'] else '未运行'
+        return ToolResult({'status': 'success', 'result': result},
+                          f"OK脚本管家{state}，队列：{'、'.join(queued) or '空'}")
+
+    def tool_okm_run_queue(self, arguments):
+        from module.steward import okmanager
+        clash = okmanager.queued_azurpilot()
+        _, runtime = self.services()
+        busy = [item['name'] for item in runtime.instances() if item['status'] == 'running']
+        if clash and busy:
+            raise ApiError('CONFLICT', f"OK脚本管家队列里的 {'、'.join(clash)} 就是本 AzurPilot，"
+                           f"而调度器 {'、'.join(busy)} 正在运行；先停调度器或把它移出管家队列")
+        return self.gated(okmanager.GAME, [TaskChange(okmanager.GAME, okmanager.RUN_QUEUE, True, None)],
+                          game=okmanager.GAME)

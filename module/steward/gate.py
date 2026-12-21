@@ -41,6 +41,8 @@ def describe(change: Change) -> str:
         return f'{change.path}: {change.old!r} → {change.new!r}'
     if change.task in INSTANCE_ACTIONS:
         return '启动实例' if INSTANCE_ACTIONS[change.task] == 'start' else '停止实例'
+    if change.task == '@queue.run':
+        return '开始 OK脚本管家队列'
     parts = [f'启用={change.enable}' if change.enable is not None else '',
              f'下次运行={change.next_run}' if change.next_run is not None else '']
     return f"任务 {change.task} {' '.join(part for part in parts if part)}"
@@ -231,6 +233,9 @@ class Steward:
                 from module.steward.maa import execute
             except ImportError as exc:
                 raise RuntimeError('明日方舟执行模块（module.steward.maa）尚未安装') from exc
+            return execute(changes)
+        if game == 'okmanager':
+            from module.steward.okmanager import execute
             return execute(changes)
         raise ValueError(f'未知游戏：{game}')
 

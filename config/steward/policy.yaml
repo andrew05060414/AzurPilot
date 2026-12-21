@@ -102,3 +102,6 @@ rules:
   - {game: arknights, key: "Settings-Stage1", tier: free}
   - {game: arknights, task: "LinkStart-*", tier: free}
   - {game: arknights, task: "StopTask", tier: free}
+
+  # ---- OK脚本管家（多游戏队列）----
+  - {game: okmanager, task: "@queue.run", tier: free, reason: 只是按界面里排好的队列跑一遍；要审批改成 ask}
