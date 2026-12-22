@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from rich.text import Text
+
 import module.logger as logging_module
 from module.mcp.tools import Tools
 from module.api.runtime_service import RuntimeService
@@ -52,21 +54,41 @@ class InstanceLogPathTests(unittest.TestCase):
                 os.chdir(original)
 
     def test_missing_instance_log_never_uses_another_instance(self):
-        """上游把 MCP 日志改为读运行时内存缓冲（Tools.log_path 已移除）；
-        同样的归属约束改为：没有自己进程的实例拿不到别的实例的日志。"""
-        from rich.text import Text
-        from module.api.runtime_service import RuntimeService
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            default = logging_module.get_log_file_path('alas', root)
+            default.parent.mkdir()
+            default.write_text('2026-12-21 09:00:00.000 | ERROR | 默认实例私有日志\n', encoding='utf-8')
+            account_full = logging_module.get_log_file_path('account_a', root)
+            account_full.write_text(
+                '2026-12-21 09:01:00.000 | INFO | account_a 磁盘日志\n'
+                'Traceback line 2\n',
+                encoding='utf-8',
+            )
+            configs = SimpleNamespace(directory=root / 'config', path=lambda name: root / 'config' / f'{name}.json')
+            runtime = RuntimeService(configs)
+            tools = Tools(configs=configs, runtime=runtime)
+            with patch.object(ProcessManager, '_processes', {
+                'alas': SimpleNamespace(renderables=[Text('INFO 默认实例私有日志')]),
+            }):
+                missing = tools.tool_get_logs({'instance': 'account_b'}).payload
+                self.assertEqual(missing['source'], 'none')
+                self.assertEqual(missing['entries'], [])
 
-        configs = SimpleNamespace(path=lambda name: Path(name))
-        tools = Tools(configs=configs, runtime=RuntimeService(configs))
-        manager = SimpleNamespace(renderables=[Text('INFO 默认实例私有日志')])
-        with patch('module.api.runtime_service.ProcessManager._processes', {'alas': manager}):
-            missing = tools.tool_get_logs({'instance': 'account_b'}).payload
-            self.assertEqual([], missing['entries'])
-            self.assertEqual('account_b', missing['instance'])
-            default = tools.tool_get_logs({'instance': 'alas'}).payload
-            self.assertEqual(['INFO 默认实例私有日志'], [item['text'] for item in default['entries']])
-            self.assertEqual([], tools.tool_get_logs({'instance': 'account_b'}).payload['entries'])
+                # account 不可读取 account_a 或 alas 的磁盘日志
+                prefix_missing = tools.tool_get_logs({'instance': 'account'}).payload
+                self.assertEqual(prefix_missing['source'], 'none')
+                self.assertEqual(prefix_missing['entries'], [])
+
+                own_disk = tools.tool_get_logs({'instance': 'account_a'}).payload
+                self.assertEqual(own_disk['source'], 'file')
+                self.assertEqual(1, len(own_disk['entries']))
+                self.assertIn('account_a 磁盘日志\nTraceback line 2', own_disk['entries'][0]['text'])
+
+                ProcessManager._processes['account_b'] = SimpleNamespace(renderables=['B 的日志'])
+                own = tools.tool_get_logs({'instance': 'account_b'}).payload
+                self.assertEqual([entry['text'] for entry in own['entries']], ['B 的日志'])
+                self.assertNotIn('默认实例私有日志', str(own))
 
     @contextmanager
     def windows_logging(self, process_name='MainProcess'):
