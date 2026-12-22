@@ -25,7 +25,7 @@ from module.runtime.password_utils import is_webui_password_set
 #: 允许通过查询参数传递凭据的参数名，按优先级排列
 QUERY_KEY_NAMES = ("key", "api_key", "token")
 #: MCP 的 SSE 与消息端点及其允许的方法
-ROUTE_METHODS = {"/sse": "GET", "/messages": "POST"}
+ROUTE_METHODS = {"/sse": "GET", "/messages": "POST", "/mcp": None}
 
 #: 浏览器跨站请求只放行本机页面（如本机运行的 MCP Inspector）
 LOOPBACK_ORIGIN = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
@@ -127,6 +127,8 @@ def route_of(path: str) -> str | None:
         return "/sse"
     if path.endswith("/messages") or path.endswith("/messages/"):
         return "/messages"
+    if path in ("", "/"):
+        return "/mcp"
     return None
 
 
@@ -320,7 +322,11 @@ def authorize(path: str, method: str, headers, query_string: bytes,
         # 非 MCP 端点交给后续路由处理，这里不拦。
         return True, None
 
-    if str(method or "").upper() != ROUTE_METHODS[route]:
+    method = str(method or "").upper()
+    expected_method = ROUTE_METHODS[route]
+    if expected_method is not None and method != expected_method:
+        return False, 405
+    if route == "/mcp" and method not in {"GET", "POST", "DELETE"}:
         return False, 405
 
     if deny_all():
