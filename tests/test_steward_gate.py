@@ -70,6 +70,48 @@ class StewardGateTests(unittest.TestCase):
         self.assertIn('error', self.steward.decide_pending(result['operation_id'], 'andrew', approve=True))
         self.assertEqual([], self.steward.list_pending())
 
+    def test_steward_mcp_get_and_patch_config_matches_v1622_schema(self):
+        from module.mcp.steward import StewardTools
+        from module.mcp.tools import Tools
+
+        steward_tools = StewardTools(Tools(self.configs, None), steward=self.steward)
+        names = {tool.name for tool in steward_tools.definitions()}
+        self.assertIn('azurpilot_search_config', names)
+        self.assertIn('azurpilot_okm_status', names)
+        self.assertIn('azurpilot_okm_run_queue', names)
+        self.assertNotIn('azurpilot_search_tasks', names)
+        self.assertNotIn('azurpilot_get_task_schema', names)
+
+        from module.api.protocol import ConfigChange as ApiConfigChange
+        secret = 'provider: custom\ntoken: super-secret-value'
+        self.configs.patch(INSTANCE, self.revision(), [
+            ApiConfigChange(path='Alas.Error.OnePushConfig', value=secret),
+        ])
+        single = steward_tools.tool_get_config({'instance': INSTANCE, 'path': 'Alas.Error.OnePushConfig'})
+        self.assertEqual('***', single.payload['argument']['value'])
+        self.assertNotIn('super-secret-value', single.summary)
+
+        grouped = steward_tools.tool_get_config({'instance': INSTANCE, 'task': 'Alas'})
+        self.assertEqual('***', grouped.payload['groups']['Error']['arguments']['OnePushConfig']['value'])
+
+        cube = 'always_use' if self.value('Research.Research.UseCube') != 'always_use' else 'do_not_use'
+        patched = steward_tools.tool_patch_config({
+            'instance': INSTANCE,
+            'changes': {'Research.Research.UseCube': cube},
+        })
+        self.assertEqual('success', patched.payload['status'])
+        self.assertEqual(cube, self.value('Research.Research.UseCube'))
+
+    def test_steward_app_rejects_mcp_root_route_as_not_found(self):
+        from starlette.testclient import TestClient
+        from module.mcp.server_sse import create_steward_app
+        from module.mcp.steward import StewardTools
+        from module.mcp.tools import Tools
+
+        client = TestClient(create_steward_app(StewardTools(Tools(self.configs, None), steward=self.steward)))
+        self.assertEqual(404, client.get('/').status_code)
+        self.assertEqual(404, client.post('/').status_code)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -193,11 +193,13 @@ async def _handle_mcp_post(scope, receive, send, method):
 
 async def _run_websocket(scope, receive, send):
     """Run MCP over WebSocket with the same credential policy as HTTP."""
+    client = scope.get("client") or (None, 0)
     allowed, _ = mcp_auth.authorize(
         scope.get("path", "/"),
         "GET",
         scope.get("headers"),
         scope.get("query_string") or b"",
+        client_host=client[0],
     )
     if not allowed:
         await send({"type": "websocket.close", "code": 1008})
@@ -371,7 +373,7 @@ def create_steward_app(tools):
         if scope["type"] != "http":
             return
         route = mcp_auth.route_of(scope.get("path", ""))
-        if route is None:
+        if route not in ("/sse", "/messages"):
             await _send_not_found(send)
             return
         if scope.get("method") != mcp_auth.ROUTE_METHODS[route]:

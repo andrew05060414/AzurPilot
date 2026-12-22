@@ -5,10 +5,10 @@ from module.mcp.registry import (ANY_JSON, INSTANCE, NEXT_STEP, REVISION, TOOL_B
 from module.mcp.tools import ToolResult, Tools, brief
 from module.steward import ConfigChange, TaskChange
 from module.steward import gate
-from module.steward.audit import redact_values
+from module.steward.audit import is_secret, redact_values
 
-READ_TOOLS = ('azurpilot_list_instances', 'azurpilot_get_context', 'azurpilot_search_tasks',
-              'azurpilot_get_task_schema', 'azurpilot_get_config', 'azurpilot_get_logs',
+READ_TOOLS = ('azurpilot_list_instances', 'azurpilot_get_context', 'azurpilot_search_config',
+              'azurpilot_get_config', 'azurpilot_get_logs',
               'azurpilot_get_statistics', 'azurpilot_observe_device')
 GATE_NOTE = ('每项修改由服务端策略文件判定：禁止项整单拒绝（POLICY_DENIED），需审批项返回 status=pending '
              '和 operation_id 并等待 Andrew 批准，其余直接执行并留审计。不要换说法重试被拒绝的修改。')
@@ -130,15 +130,33 @@ class StewardTools(Tools):
 
     def tool_get_config(self, arguments):
         result = super().tool_get_config(arguments)
-        result.payload['values'] = redact_values(result.payload['values'], result.payload['path'] or '')
+        payload = result.payload
+        if 'values' in payload:
+            payload['values'] = redact_values(payload['values'], payload.get('path') or '')
+        if 'argument' in payload and isinstance(payload['argument'], dict):
+            field = payload['argument']
+            path = field.get('path') or ''
+            field['value'] = redact_values(field.get('value'), path)
+            field['default'] = redact_values(field.get('default'), path)
+            if is_secret(path):
+                result.summary = (
+                    f"已读取 {payload['instance']} 配置 {path}（{field.get('display_name', path)}）= "
+                    f"{field['value']!r}，writable={field.get('writable')}，revision={payload.get('revision')}"
+                )
+        if 'groups' in payload and isinstance(payload['groups'], dict):
+            for group in payload['groups'].values():
+                for field in (group.get('arguments') or {}).values():
+                    path = field.get('path') or ''
+                    field['value'] = redact_values(field.get('value'), path)
+                    field['default'] = redact_values(field.get('default'), path)
         return result
 
     def tool_patch_config(self, arguments):
         instance = arguments['instance']
         data, _ = self.configs.read(instance)
-        changes = [ConfigChange('azurlane', item['path'], self.at_path(data, item['path']), item['value'])
-                   for item in arguments['changes']]
-        return self.gated(instance, changes, arguments['revision'], arguments.get('dry_run', False))
+        changes = [ConfigChange('azurlane', path, self.at_path(data, path), value)
+                   for path, value in arguments['changes'].items()]
+        return self.gated(instance, changes, arguments.get('revision'), arguments.get('dry_run', False))
 
     def tool_set_task_schedule(self, arguments):
         self.configs.path(arguments['instance'])
