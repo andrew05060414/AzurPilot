@@ -26,15 +26,13 @@ URGENT_COMMISSION = load_image(GET_MISSION.file)
 
 
 class Replay:
-    """逐帧回放截图，每帧推进 1 秒；帧用完后停在最后一帧。"""
+    """逐帧回放截图，每帧推进 2 秒；帧用完后停在最后一帧。"""
 
-    def __init__(self, cls, frames, device=None, **kwargs):
+    def __init__(self, cls, frames, start=100.0, **kwargs):
         self.ui = make_ui(cls=cls, image=frames[0], **kwargs)
-        if device is not None:
-            self.ui.device = device
         self.frames = frames
         self.index = 0
-        self.time = 100.0
+        self.time = start
         self.clicks = []
         self.ui.device.click.side_effect = lambda button, **_: self.clicks.append(button.name)
         self.ui.device.screenshot.side_effect = self.screenshot
@@ -45,11 +43,11 @@ class Replay:
             setattr(self.ui, name, Mock(return_value=False))
 
     def screenshot(self):
-        if self.index > 400:
+        if self.index > 200:
             raise AssertionError('400 秒仍未退出循环')
         self.ui.device.image = self.frames[min(self.index, len(self.frames) - 1)]
         self.index += 1
-        self.time += 1.0
+        self.time += 2.0
 
     def run(self, func):
         with patch('module.base.timer.time', side_effect=lambda: self.time):
@@ -75,38 +73,42 @@ class UrgentCommissionTests(unittest.TestCase):
 
 
 class TitleStuckTests(unittest.TestCase):
-    def test_third_consecutive_stuck_login_requires_human(self):
+    def setUp(self):
+        LoginHandler._login_title_stuck_idle.clear()
+
+    def login(self, frames, minute):
+        """在指定分钟执行一次登录，返回回放对象与登录异常。"""
+        replay = Replay(LoginHandler, frames, start=100.0 + minute * 60)
+        with patch('module.handler.login.logger.info') as info:
+            try:
+                replay.run(lambda ui: ui.handle_app_login())
+                error = None
+            except (GameStuckError, ChannelAccountLoginRequiredError) as exc:
+                error = exc
+                self.assertNotIn('[登录] 登录成功', [c.args[0] for c in info.call_args_list])
+        self.assertLessEqual(len(replay.clicks), 20)
+        return replay, error
+
+    def test_login_stuck_for_an_hour_requires_human(self):
         for name, frame in (('title', TITLE), ('popup', POPUP)):
             with self.subTest(case=name):
-                device = None
-                for expected in (GameStuckError, GameStuckError, ChannelAccountLoginRequiredError):
-                    replay = Replay(LoginHandler, [frame], device=device)
-                    device = replay.ui.device
-                    with self.assertRaises(expected), patch('module.handler.login.logger.info') as info:
-                        replay.run(lambda ui: ui.handle_app_login())
-                    self.assertLessEqual(len(replay.clicks), 20)
-                    self.assertNotIn('[登录] 登录成功', [c.args[0] for c in info.call_args_list])
+                # 2026-12-23 实机连败约 34 分钟后自行恢复，一小时内只能重启，不能停机。
+                for minute in (0, 25, 50):
+                    self.assertIsInstance(self.login([frame], minute)[1], GameStuckError)
+                self.assertIsInstance(self.login([frame], 62)[1], ChannelAccountLoginRequiredError)
 
-    def test_successful_login_clears_previous_stuck_count(self):
-        device = None
-        for frames, expected in (
-            ([TITLE], GameStuckError), ([TITLE], GameStuckError),
-            # 确定后弹窗消失并进入主界面；LOADING 期间画面变暗、识别不到标题页。
-            ([TITLE] * 3 + [POPUP] * 3 + [TITLE] * 3 + [MAIN], None),
-            ([TITLE], GameStuckError),
-        ):
-            replay = Replay(LoginHandler, frames, device=device)
-            device = replay.ui.device
-            if expected is None:
-                replay.run(lambda ui: ui.handle_app_login())
-                self.assertIn(GET_MISSION.name, replay.clicks)
-            else:
-                with self.assertRaises(expected):
-                    replay.run(lambda ui: ui.handle_app_login())
+    def test_successful_login_restarts_the_hour(self):
+        for minute in (0, 25):
+            self.assertIsInstance(self.login([TITLE], minute)[1], GameStuckError)
+        # 点击确定后弹窗消失，随后进入主界面。
+        replay, error = self.login([TITLE] * 3 + [POPUP] * 3 + [TITLE] * 3 + [MAIN], 45)
+        self.assertIsNone(error)
+        self.assertIn(GET_MISSION.name, replay.clicks)
+        self.assertIsInstance(self.login([TITLE], 62)[1], GameStuckError)
 
     def test_slow_login_beyond_observed_maximum_is_not_interrupted(self):
         # 近三个月 2286 次成功登录中，自动登录最慢 58 秒、点击 8 次。
-        replay = Replay(LoginHandler, [TITLE] * 80 + [MAIN])
+        replay = Replay(LoginHandler, [TITLE] * 40 + [MAIN])
         replay.run(lambda ui: ui.handle_app_login())
         self.assertGreater(replay.clicks.count(LOGIN_CHECK.name), 8)
 

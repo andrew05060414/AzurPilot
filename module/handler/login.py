@@ -69,9 +69,10 @@ from module.ui.ui import UI
 # 4399 渠道服悬浮球处理的坐标与常量统一定义在 module/handler/channel_float.py，
 # 此处仅导入使用（见文件头部 import），避免两处定义不同步。
 
-# 应用宝渠道服连续多少次登录都停在标题页时，停机等待人工登录。
-# 登录数据失效有时重启一次即可恢复，而历史上连续 3 次以上的多数等到人工处理才结束。
-LOGIN_TITLE_STUCK_LIMIT = 3
+# 应用宝渠道服登录持续停在标题页多少秒后，停机等待人工登录。
+# 登录数据失效可能自行恢复（2026-12-23 连败 3 次、约 34 分钟后重启成功），不能只看失败次数；
+# 历史上超过 1 小时的都拖了数小时以上或等到人工处理。
+LOGIN_TITLE_STUCK_STOP_SECONDS = 3600
 
 # 点击 LOGIN_GAME_UPDATE 后可能被强更弹窗拉起的外部浏览器、应用商店及系统安装器包名（小写归一化）。
 # 不含桌面 launcher，避免把普通闪退回桌面误判为客户端强更。
@@ -658,26 +659,30 @@ class LoginHandler(UI):
             return RESTART_OPERATION_TIMEOUT
         return timeout
 
-    def _handle_login_title_stuck(self, error):
-        """累计连续停在标题页的登录次数，达到上限时停机等待人工登录。
+    # 状态放在类上：每次登录都会新建处理器，模拟器重启还会重建 device。
+    _login_title_stuck_timer = Timer(LOGIN_TITLE_STUCK_STOP_SECONDS)
+    # 两次失败相隔过久，说明中间已从其他途径进入游戏，重新计时。
+    _login_title_stuck_idle = Timer(1800)
 
-        每次登录都会新建处理器，因此计数放在跨任务保留的 device 上。
+    def _handle_login_title_stuck(self, error):
+        """累计登录持续停在标题页的时长，超过上限时停机等待人工登录。
 
         Args:
             error (LoginTitleStuckError): 本次登录的标题页卡死异常。
 
         Raises:
-            ChannelAccountLoginRequiredError: 连续 LOGIN_TITLE_STUCK_LIMIT 次登录均停在标题页。
+            ChannelAccountLoginRequiredError: 持续 LOGIN_TITLE_STUCK_STOP_SECONDS 秒仍无法登录。
         """
-        count = self.device.__dict__.get('_login_title_stuck_count', 0) + 1
-        logger.warning(f'{error}（连续第 {count}/{LOGIN_TITLE_STUCK_LIMIT} 次登录）')
-        if count < LOGIN_TITLE_STUCK_LIMIT:
-            self.device._login_title_stuck_count = count
-            return
-        self.device._login_title_stuck_count = 0
-        self.raise_tencent_channel_login_required(
-            f'连续 {count} 次登录都停在标题页，疑似腾讯应用宝渠道服登录数据失效，需要人工重新登录'
-        )
+        if not self._login_title_stuck_idle.started() or self._login_title_stuck_idle.reached():
+            self._login_title_stuck_timer.reset()
+        self._login_title_stuck_idle.reset()
+        minutes = int(self._login_title_stuck_timer.current_time() // 60)
+        logger.warning(f'{error}，已持续 {minutes} 分钟')
+        if self._login_title_stuck_timer.reached():
+            self._login_title_stuck_idle.clear()
+            self.raise_tencent_channel_login_required(
+                f'登录连续 {minutes} 分钟停在标题页，疑似腾讯应用宝渠道服登录数据失效，需要人工重新登录'
+            )
 
     def handle_app_login(self):
         """处理应用登录流程入口。
@@ -702,7 +707,7 @@ class LoginHandler(UI):
                     image_stuck=login_wait_timeout,
                     long_wait=max(login_wait_timeout, self.device.stuck_timer_long.limit)):
                 self._handle_app_login()
-            self.device._login_title_stuck_count = 0
+            self._login_title_stuck_idle.clear()
         except LoginTitleStuckError as error:
             self._handle_login_title_stuck(error)
             raise
