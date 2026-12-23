@@ -1593,6 +1593,7 @@
     "DisassembleRarity": {
       "name": "Highest Rarity to Scrap",
       "help": "Starts with Common and moves up only when fewer than 40 pieces were scrapped",
+      "do_not_scrap": "Do not scrap",
       "common": "Common",
       "rare": "Rare",
       "elite": "Elite"

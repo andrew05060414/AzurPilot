@@ -43,6 +43,7 @@ SYSTEM_PROMPT = """你是碧蓝航线挂机脚本的管家。根据用户目标�
 @dataclass
 class Goals:
     enabled: bool = False
+    plan_only: bool = True
     instance: str = 'alas'
     run_at: list[str] = field(default_factory=lambda: ['09:00', '21:00'])
     goals: list[str] = field(default_factory=list)
@@ -216,9 +217,9 @@ class StewardLoop:
         return False
 
     def run_scheduled(self):
-        """跑一轮并把日报发出去；失败也要让 Andrew 知道，不能悄悄停掉。"""
+        """跑一轮并把日报发出去；plan_only 时只预演不写入。失败也要让 Andrew 知道，不能悄悄停掉。"""
         try:
-            text = self.run()['report']
+            text = self.run(dry_run=self.goals().plan_only)['report']
         except Exception as error:
             logger.exception('[Steward] 规划循环失败')
             text = f'管家这一轮没跑成：{type(error).__name__}'

@@ -632,7 +632,7 @@ Retirement:
 StorageFull:
   DisassembleRarity:
     value: rare
-    option: [common, rare, elite]
+    option: [do_not_scrap, common, rare, elite]
 PublicEmotion:
   Enable: false
   Tasks:

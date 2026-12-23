@@ -29,7 +29,7 @@ EQUIPMENT_GRIDS = ButtonGrid(origin=(140, 88), delta=(159, 178), button_shape=(1
 EQUIPMENT_ITEMS = ItemGrid(EQUIPMENT_GRIDS, templates={}, amount_area=(90, 98, 123, 123))
 OCR_DISASSEMBLE_COUNT = Digit(DISASSEMBLE_COUNT_OCR, letter=(235, 235, 235))
 # 满仓时自动拆解的最高稀有度，对应 StorageFull_DisassembleRarity
-STORAGE_FULL_RARITY = {'common': 1, 'rare': 2, 'elite': 3}
+STORAGE_FULL_RARITY = {'do_not_scrap': 0, 'common': 1, 'rare': 2, 'elite': 3}
 # 金色及以上装备只拆白名单里的：目录下每张 PNG 是一件可拆装备的图标，没有图标就一件都不拆
 GOLD_RARITY = 4
 GOLD_WHITELIST = Path('config/steward/gold_equipment')

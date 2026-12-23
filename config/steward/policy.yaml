@@ -57,6 +57,7 @@ rules:
   - {game: azurlane, key: "*.Campaign.Name", tier: free}
   - {game: azurlane, key: "*.Campaign.Event", tier: free}
   - {game: azurlane, key: "*.Campaign.Mode", tier: free}
+  - {game: azurlane, key: "*.Campaign.UseAutoSearch", tier: free, reason: 自律寻敌会让全图清除失效、活动图永远卡一关（Andrew 2026-12-23）}
   - {game: azurlane, key: "*.Fleet.*", tier: free}
   - {game: azurlane, key: "*.Submarine.*", tier: free}
 

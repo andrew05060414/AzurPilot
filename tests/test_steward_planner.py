@@ -57,6 +57,19 @@ def test_dry_run_and_stop_switch_write_nothing(steward):  # noqa: F811
     assert data['EventGeneral']['TaskBalancer']['CoinLimit'] == 10000
 
 
+@pytest.mark.parametrize('plan_only, limit', [(True, 10000), (False, 50000)])
+def test_scheduled_run_writes_only_after_plan_only_is_turned_off(steward, monkeypatch, plan_only, limit):  # noqa: F811
+    loop = steward.tools.loop
+    loop.set_goals(goals=[GOAL], instance=INSTANCE, **({} if plan_only else {'plan_only': False}))
+    planner = FixedPlanner([{'path': 'EventGeneral.TaskBalancer.CoinLimit', 'value': 50000, 'reason': ''}])
+    monkeypatch.setattr(AzurLaneGame, 'request', Game.request)
+    monkeypatch.setattr(AzurLaneGame, 'planner', lambda self: planner)
+    loop.run_scheduled()
+    assert len(list(loop.reports.glob('*.md'))) == 1
+    data, _ = steward.tools.configs.read(INSTANCE)
+    assert data['EventGeneral']['TaskBalancer']['CoinLimit'] == limit
+
+
 def test_schedule_fires_once_per_slot_and_only_when_enabled(steward):  # noqa: F811
     loop = steward.tools.loop
     before, after = datetime(2026, 12, 22, 20, 59, 30), datetime(2026, 12, 22, 21, 0, 30)
