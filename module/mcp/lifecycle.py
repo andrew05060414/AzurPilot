@@ -39,6 +39,7 @@ async def lifespan(application):
         application: Starlette 应用实例。
     """
     owns_state = State.manager is None
+    background = getattr(application.state, "steward_background", None)
     try:
         if owns_state:
             from module.persistence.database import initialize
@@ -50,8 +51,12 @@ async def lifespan(application):
             streamable_manager = getattr(application.state, "streamable_manager", None)
             if streamable_manager is not None:
                 await stack.enter_async_context(streamable_manager.run())
+            if background is not None:
+                background.start()
             yield
     finally:
+        if background is not None:
+            background.stop()
         try:
             await application.state.tools.close()
         finally:

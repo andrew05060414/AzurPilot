@@ -181,6 +181,9 @@ class TelegramApprover:
             timeout=POLL_TIMEOUT,
             allowed_updates=["callback_query"],
         )
+        if self._stop.is_set():
+            # 停止期间收到的点击不确认，留给下一个进程处理。
+            return
         for update in updates:
             self._offset = update["update_id"] + 1
             try:

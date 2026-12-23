@@ -326,19 +326,43 @@ STEWARD_DENIED = {
 }
 
 
-def start_steward_telegram():
-    """AZURPILOT_STEWARD_TELEGRAM=1 时在本进程启动 Telegram 审批（apply_pending 要和网关同进程）。"""
+def create_steward_telegram():
+    """AZURPILOT_STEWARD_TELEGRAM=1 时接入 Telegram 审批（apply_pending 要和网关同进程）；未启用返回 None。"""
     if os.environ.get("AZURPILOT_STEWARD_TELEGRAM", "").strip() != "1":
-        return
+        return None
     from module.steward import gate
     from module.steward.telegram import TelegramApprover
     try:
         approver = TelegramApprover()
     except Exception as error:
         logger.warning(f"Steward Telegram disabled: {type(error).__name__}")
-        return
+        return None
     gate.set_approver(approver)
-    approver.start()
+    return approver
+
+
+class StewardBackground:
+    """管家的规划循环和 Telegram 轮询线程。
+
+    由宿主生命周期启停。创建应用不启动线程：本模块导入时就会创建一个应用，WebUI 挂载时又创建一个。
+    """
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.stops = []
+
+    def start(self):
+        if self.stops or not mcp_auth.steward_token():
+            return
+        self.stops.append(self.loop.start().set)
+        approver = create_steward_telegram()
+        if approver is not None:
+            approver.start()
+            self.stops.append(approver.stop)
+
+    def stop(self):
+        while self.stops:
+            self.stops.pop()()
 
 
 def create_steward_app(tools):
@@ -459,9 +483,7 @@ def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False)
     if not legacy:
         steward_tools = StewardTools(tools)
         application.mount("/steward", create_steward_app(steward_tools))
-        start_steward_telegram()
-        if mcp_auth.steward_token():
-            steward_tools.loop.start()
+        application.state.steward_background = StewardBackground(steward_tools.loop)
     application.state.streamable_manager = streamable_manager
     application.state.close_streamable = close_streamable_manager
     application.mount("/", bound_app)

@@ -205,6 +205,7 @@ class StewardTools(Tools):
         return ToolResult({'status': 'success', 'result': goals}, f"{len(goals['goals'])} 条目标")
 
     def tool_steward_set_goals(self, arguments):
+        self.stop_guard()
         if 'instance' in arguments:
             self.configs.path(arguments['instance'])
         goals = vars(self.loop.set_goals(**arguments))
@@ -225,7 +226,7 @@ class StewardTools(Tools):
                               f"需要 Andrew 批准，已提交审批单 {result.get('operation_id')}：{result.get('reason', '')}")
         return ToolResult({'status': 'success', 'result': result}, f"已排队给 MAA：{result.get('queued')}")
 
-    def maa_guard(self):
+    def stop_guard(self):
         if self.steward.disabled():
             raise ApiError('DISABLED', '管家已被急停开关停用')
 
@@ -235,12 +236,12 @@ class StewardTools(Tools):
 
     def tool_maa_run_task(self, arguments):
         from module.steward import maa
-        self.maa_guard()
+        self.stop_guard()
         return self.maa_result(maa.maa_run_task(arguments['name'], arguments.get('stage')))
 
     def tool_maa_stop(self, arguments):
         from module.steward import maa
-        self.maa_guard()
+        self.stop_guard()
         return self.maa_result(maa.maa_stop())
 
     def tool_okm_status(self, arguments):

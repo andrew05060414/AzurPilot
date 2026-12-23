@@ -42,7 +42,7 @@ flowchart LR
 | 金色装备 | 满仓最高只能选到精锐（紫）；按金色拆解时只拆 `config/steward/gold_equipment/` 里有图标的，目录里没有图标就一件不拆 |
 | 物资底线 | 强化模块点击前核对「当前物资 − 本次花费」；管家把底线调到 5 万以下会被拒绝 |
 | 裸设备命令 | `/mcp/steward` 没有 click、swipe、input_text、press_key、adb_shell |
-| 绕路 | 配了管家令牌、却没有设 WebUI 密码时，通用 `/mcp` 端点只能读，写入返回 `STEWARD_ONLY` |
+| 绕路 | 配了管家令牌、却没有设 WebUI 密码时，通用 `/mcp` 端点只能用只读工具，改配置、启停、接管设备和点击都返回 `STEWARD_ONLY` |
 | 总量 | 管家每天最多写 50 次（含提交审批） |
 | 急停 | 新建空文件 `config/steward/STOP`，所有写入和规划停止；删除后恢复 |
 
@@ -67,6 +67,8 @@ goals:
 ```
 
 到点后读目标、资源和排期，交给规划器，逐条提交网关，生成日报。日报存 `log/steward/reports/`，开了 Telegram 就同时发过去；这一轮失败也会发一条说明。`azurpilot_steward_run_cycle` 可以马上跑一轮，默认只预演。
+
+规划和 Telegram 轮询各有一个后台线程，只在配了管家令牌时随 WebUI 启动和停止（`module/mcp/server_sse.py` 的 `StewardBackground`）。导入模块或创建应用不会启动线程。
 
 默认规划器用实例「调试设置」里的大模型接口。换决策服务时实现 `Planner.plan`，接入别的游戏时实现 `Game`，两者都不影响权限判定。
 

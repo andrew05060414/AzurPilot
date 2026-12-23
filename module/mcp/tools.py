@@ -412,7 +412,7 @@ class Tools:
             schema = legacy.input if legacy else spec.input
             self.validate_arguments(arguments, schema)
             canonical = self.transform_legacy(legacy, arguments)
-            if (spec.mutating or spec.device_operation in CONTROL_OPERATIONS) and self.writes_locked():
+            if not spec.readonly and self.writes_locked():
                 raise ApiError('STEWARD_ONLY', '已启用管家端点，未设密码的通用端点只能读取；'
                                '请改用 /mcp/steward，或先设置 WebUI 密码再带凭据调用')
             if spec.mutating:

@@ -199,7 +199,7 @@ class StewardLoop:
 
     def save(self, report: str) -> Path:
         self.reports.mkdir(parents=True, exist_ok=True)
-        path = self.reports / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
+        path = self.reports / f"{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.md"
         path.write_text(report, encoding='utf-8')
         return path
 

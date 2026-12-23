@@ -83,6 +83,10 @@ def test_unprotected_main_endpoint_is_read_only_once_steward_is_on(steward, monk
     failed, payload = call(main, 'azurpilot_patch_config', instance=INSTANCE, revision='0' * 64,
                            changes={'ShopFrequent.GeneralShop.UseGems': True})
     assert failed and payload['error']['code'] == 'STEWARD_ONLY'
+    for name, arguments in (('azurpilot_acquire_device_control', {}),
+                            ('azurpilot_release_device_control', {'lease_id': '0' * 32})):
+        failed, payload = call(main, name, instance=INSTANCE, **arguments)
+        assert failed and payload['error']['code'] == 'STEWARD_ONLY'
     failed, _ = call(main, 'azurpilot_get_config', instance=INSTANCE, path='ShopFrequent.GeneralShop.UseGems')
     assert not failed
 
