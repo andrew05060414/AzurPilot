@@ -46,6 +46,7 @@ from module.meowfficer.assets import MEOWFFICER_BUY
 from module.ocr.ocr import Ocr
 from module.os_handler.assets import (AUTO_SEARCH_REWARD, EXCHANGE_CHECK, RESET_FLEET_PREPARATION, RESET_TICKET_POPUP)
 from module.raid.assets import *
+from module.storage.assets import EQUIPMENT_FULL
 from module.ui.assets import *
 from module.ui.page import Page, page_academy, page_campaign, page_event, page_main, page_main_white, page_sp, \
     page_tactical
@@ -837,6 +838,12 @@ class UI(InfoHandler):
 
         # 剧情跳过
         if self.handle_story_skip():
+            return True
+
+        # 装备仓库已满：开箱、卸装、购买等操作中断后残留的弹窗
+        if self.appear(EQUIPMENT_FULL, offset=(30, 30)):
+            from module.storage.storage import StorageHandler
+            StorageHandler(config=self.config, device=self.device).handle_storage_full()
             return True
 
         # 游戏提示

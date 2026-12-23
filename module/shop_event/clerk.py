@@ -25,6 +25,7 @@ from module.shop_event.assets import *
 from module.shop_event.item import ITEM_SHAPE, EventShopItemGrid, DELTA_PRICE_BACKGROUND, DELTA_ITEM, \
     PRICE_BACKGROUND_COLOR, PRICE_THRESHOLD
 from module.shop_event.ui import EventShopUI, EVENT_SHOP_SCROLL
+from module.storage.storage import StorageHandler
 from module.ui_white.assets import BACK_ARROW_WHITE
 
 DETECT_AREA = (221, 194, 1049, 632)
@@ -193,10 +194,12 @@ class EventShopClerk(EventShopUI):
             amount (int, optional): 购买数量。None 则使用最大数量。
         """
         self.event_shop_handle_obstruct()
+        storage = StorageHandler(config=self.config, device=self.device)
         executed = False
         amount_handled = False
         timer = Timer(2, count=4).start()
         for _ in self.loop():
+            storage.handle_storage_full_in_shop()
             if self.appear(AMOUNT_MAX, offset=(20, 20)):
                 if not amount_handled:
                     self.device.click(AMOUNT_MAX)
