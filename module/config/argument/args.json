@@ -1152,6 +1152,7 @@
         "type": "select",
         "value": "rare",
         "option": [
+          "do_not_scrap",
           "common",
           "rare",
           "elite"

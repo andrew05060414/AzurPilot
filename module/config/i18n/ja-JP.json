@@ -1593,6 +1593,7 @@
     "DisassembleRarity": {
       "name": "分解する最高レアリティ",
       "help": "N から分解し、40 個に満たない場合だけ次のレアリティへ進みます",
+      "do_not_scrap": "分解しない",
       "common": "N",
       "rare": "R",
       "elite": "エリート"

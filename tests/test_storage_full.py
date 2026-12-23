@@ -41,6 +41,7 @@ class Storage(StorageHandler):
     ({1: 10, 2: 99}, 'elite', [1, 2], 40),
     ({3: 5, 4: 99, 5: 99}, 'elite', [1, 2, 3], 5),
     ({2: 99}, 'common', [1], 0),
+    ({1: 99}, 'do_not_scrap', [], 0),
 ])
 def test_disassembles_low_rarity_first_and_never_gold(stock, rarity, filters, total):
     storage = Storage(stock, rarity)

@@ -62,7 +62,9 @@ LOOP_SPECS = (
              '更新管家的长期目标，只改传入的字段。goals 是完整列表，用 Andrew 的原话，例如「这周活动 PT 刷满，物资别低于 5 万」。'
              '目标不会放宽权限，规划出的每项修改仍由策略文件判定。',
              input_schema({'goals': {'type': 'array', 'items': {'type': 'string', 'maxLength': 500}, 'maxItems': 20},
-                           'enabled': {'type': 'boolean'},
+                           'enabled': {'type': 'boolean', 'description': '是否按 run_at 每天自动规划'},
+                           'plan_only': {'type': 'boolean',
+                                         'description': '定时规划只出日报、不改设置；默认 true，Andrew 同意后才能改成 false'},
                            'instance': INSTANCE,
                            'run_at': {'type': 'array', 'maxItems': 6,
                                       'items': {'type': 'string', 'pattern': '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}),

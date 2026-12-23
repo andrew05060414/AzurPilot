@@ -300,7 +300,7 @@ class GeneratedConfig:
     Retirement_RetireMode = 'one_click_retire'  # one_click_retire, enhance, old_retire
 
     # 配置组 `StorageFull`
-    StorageFull_DisassembleRarity = 'rare'  # common, rare, elite
+    StorageFull_DisassembleRarity = 'rare'  # do_not_scrap, common, rare, elite
 
     # 配置组 `PublicEmotion`
     PublicEmotion_Enable = False

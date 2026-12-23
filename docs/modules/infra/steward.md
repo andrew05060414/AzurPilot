@@ -60,11 +60,14 @@ flowchart LR
 
 ```yaml
 enabled: true
+plan_only: true
 instance: alas
 run_at: ['09:00', '21:00']
 goals:
   - 这周活动 PT 刷满，物资别低于 5 万
 ```
+
+`plan_only: true`（默认）时，定时规划只出日报，不改任何设置；改成 `false` 才会按权限执行。
 
 到点后读目标、资源和排期，交给规划器，逐条提交网关，生成日报。日报存 `log/steward/reports/`，开了 Telegram 就同时发过去；这一轮失败也会发一条说明。`azurpilot_steward_run_cycle` 可以马上跑一轮，默认只预演。
 
@@ -74,7 +77,7 @@ goals:
 
 ## 6. 会花东西的两个自动流程
 
-**满仓清理**（`module/storage/storage.py`）：由低到高拆到 `General.StorageFull.DisassembleRarity`，默认最高拆到稀有（蓝）。换装、普通商店、兑换券商店、活动商店都会处理，其他操作残留的满仓弹窗由 UI 导航兜底。商店里清理后会从头重进商店，不按旧坐标继续买。没有可拆的装备就推迟到次日。
+**满仓清理**（`module/storage/storage.py`）：由低到高拆到 `General.StorageFull.DisassembleRarity`，默认最高拆到稀有（蓝），选 `do_not_scrap` 就一件不拆。换装、普通商店、兑换券商店、活动商店都会处理，其他操作残留的满仓弹窗由 UI 导航兜底。商店里清理后会从头重进商店，不按旧坐标继续买。没有可拆的装备就推迟到次日。
 
 **装备强化**（`module/equipment/enhance.py`，任务 `EquipEnhance`，默认关闭）：逐艘检查指定编队，一次升 1 级。等级、花费或材料有一项读不清就跳过这件；升完重新读等级，不是正好加 1 就跳过。
 

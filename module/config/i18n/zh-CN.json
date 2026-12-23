@@ -1593,6 +1593,7 @@
     "DisassembleRarity": {
       "name": "满仓时最高拆到",
       "help": "从白色开始拆，不够 40 件时再拆更高一级，最高到这里选的稀有度",
+      "do_not_scrap": "不拆",
       "common": "普通（白）",
       "rare": "稀有（蓝）",
       "elite": "精锐（紫）"
