@@ -52,6 +52,7 @@ from module.exception import (
     ChannelAccountLoginRequiredError,
     GameClientUpdateRequiredError,
     GameNotRunningError,
+    LoginTitleStuckError,
 )
 from module.handler.assets import *
 from module.logger import logger
@@ -67,6 +68,10 @@ from module.ui.ui import UI
 
 # 4399 渠道服悬浮球处理的坐标与常量统一定义在 module/handler/channel_float.py，
 # 此处仅导入使用（见文件头部 import），避免两处定义不同步。
+
+# 应用宝渠道服连续多少次登录都停在标题页时，停机等待人工登录。
+# 登录数据失效有时重启一次即可恢复，而历史上连续 3 次以上的多数等到人工处理才结束。
+LOGIN_TITLE_STUCK_LIMIT = 3
 
 # 点击 LOGIN_GAME_UPDATE 后可能被强更弹窗拉起的外部浏览器、应用商店及系统安装器包名（小写归一化）。
 # 不含桌面 launcher，避免把普通闪退回桌面误判为客户端强更。
@@ -195,6 +200,7 @@ class LoginHandler(UI):
             GameClientUpdateRequiredError: 点击更新弹窗后跳转外部更新应用，需人工升级客户端。
         """
         logger.hr('应用登录')
+        self.login_title_clear()
 
         confirm_timer = Timer(1.5, count=4).start()
         orientation_timer = Timer(5)
@@ -317,6 +323,8 @@ class LoginHandler(UI):
             # 结束条件
             if self.is_in_main():
                 if confirm_timer.reached():
+                    if login_success:
+                        logger.info('[登录] 登录成功')
                     logger.info('[登录] 登录到主界面确认')
                     break
             else:
@@ -337,13 +345,15 @@ class LoginHandler(UI):
                 continue
             else:
                 tencent_login_confirm.reset()
+            if self.handle_login_title_popup():
+                continue
             if self.match_template_color(LOGIN_CHECK, offset=(30, 30), interval=5):
-                self.device.click(LOGIN_CHECK)
+                self.login_title_click(LOGIN_CHECK)
                 client_update_watching = False
                 client_update_package = ''
                 client_update_probe_misses = 0
                 if not login_success:
-                    logger.info('[登录] 登录成功')
+                    logger.info('[登录] 点击标题页，等待进入游戏')
                     login_success = True
             if self.appear(ANDROID_NO_RESPOND, offset=(30, 30), interval=5):
                 logger.warning('[登录] 模拟器无响应')
@@ -648,6 +658,27 @@ class LoginHandler(UI):
             return RESTART_OPERATION_TIMEOUT
         return timeout
 
+    def _handle_login_title_stuck(self, error):
+        """累计连续停在标题页的登录次数，达到上限时停机等待人工登录。
+
+        每次登录都会新建处理器，因此计数放在跨任务保留的 device 上。
+
+        Args:
+            error (LoginTitleStuckError): 本次登录的标题页卡死异常。
+
+        Raises:
+            ChannelAccountLoginRequiredError: 连续 LOGIN_TITLE_STUCK_LIMIT 次登录均停在标题页。
+        """
+        count = self.device.__dict__.get('_login_title_stuck_count', 0) + 1
+        logger.warning(f'{error}（连续第 {count}/{LOGIN_TITLE_STUCK_LIMIT} 次登录）')
+        if count < LOGIN_TITLE_STUCK_LIMIT:
+            self.device._login_title_stuck_count = count
+            return
+        self.device._login_title_stuck_count = 0
+        self.raise_tencent_channel_login_required(
+            f'连续 {count} 次登录都停在标题页，疑似腾讯应用宝渠道服登录数据失效，需要人工重新登录'
+        )
+
     def handle_app_login(self):
         """处理应用登录流程入口。
 
@@ -658,6 +689,7 @@ class LoginHandler(UI):
             GameStuckError: 游戏卡死。
             GameTooManyClickError: 点击次数过多。
             GameNotRunningError: 游戏未运行。
+            ChannelAccountLoginRequiredError: 应用宝渠道服账号登录态失效，需人工重新登录。
         """
         logger.info('[登录] 处理应用登录')
         self.device.screenshot_interval_set(1.0)
@@ -670,6 +702,10 @@ class LoginHandler(UI):
                     image_stuck=login_wait_timeout,
                     long_wait=max(login_wait_timeout, self.device.stuck_timer_long.limit)):
                 self._handle_app_login()
+            self.device._login_title_stuck_count = 0
+        except LoginTitleStuckError as error:
+            self._handle_login_title_stuck(error)
+            raise
         finally:
             self.device.screenshot_interval_set()
 
