@@ -318,26 +318,12 @@ async def mcp_asgi_app(scope, receive, send, streamable_manager=None):
         await _send_not_found(send)
 
 
-STEWARD_TOKEN_ENV = "AZURPILOT_STEWARD_TOKEN"
-STEWARD_TOKEN_FILE_ENV = "AZURPILOT_STEWARD_TOKEN_FILE"
 STEWARD_DENIED = {
     401: "Unauthorized: 管家端点需要管家专用令牌（Authorization: Bearer <令牌>）。",
     405: "Method Not Allowed",
     503: "Service Unavailable: 未配置管家令牌，管家端点已禁用。"
-         f"请设置环境变量 {STEWARD_TOKEN_ENV} 或 {STEWARD_TOKEN_FILE_ENV}。",
+         f"请设置环境变量 {mcp_auth.STEWARD_TOKEN_ENV} 或 {mcp_auth.STEWARD_TOKEN_FILE_ENV}。",
 }
-
-
-def steward_token():
-    """读取管家令牌：环境变量直给，或指向 D:\\Data\\secrets 下的文件；不写日志。"""
-    token = os.environ.get(STEWARD_TOKEN_ENV, "").strip()
-    if not token and os.environ.get(STEWARD_TOKEN_FILE_ENV):
-        try:
-            with open(os.environ[STEWARD_TOKEN_FILE_ENV], encoding="utf-8") as file:
-                token = file.read().strip()
-        except OSError:
-            logger.warning("[MCP] 管家令牌文件无法读取，管家端点保持禁用")
-    return token or None
 
 
 def start_steward_telegram():
@@ -379,7 +365,7 @@ def create_steward_app(tools):
         if scope.get("method") != mcp_auth.ROUTE_METHODS[route]:
             await _send_denied(scope, send, 405, STEWARD_DENIED)
             return
-        token = steward_token()
+        token = mcp_auth.steward_token()
         if not token:
             await _send_denied(scope, send, 503, STEWARD_DENIED)
             return
@@ -471,8 +457,11 @@ def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False)
     )
     application.state.tools = tools
     if not legacy:
-        application.mount("/steward", create_steward_app(StewardTools(tools)))
+        steward_tools = StewardTools(tools)
+        application.mount("/steward", create_steward_app(steward_tools))
         start_steward_telegram()
+        if mcp_auth.steward_token():
+            steward_tools.loop.start()
     application.state.streamable_manager = streamable_manager
     application.state.close_streamable = close_streamable_manager
     application.mount("/", bound_app)

@@ -6,6 +6,7 @@ from module.mcp.tools import ToolResult, Tools, brief
 from module.steward import ConfigChange, TaskChange
 from module.steward import gate
 from module.steward.audit import is_secret, redact_values
+from module.steward.planner import StewardLoop
 
 READ_TOOLS = ('azurpilot_list_instances', 'azurpilot_get_context', 'azurpilot_search_config',
               'azurpilot_get_config', 'azurpilot_get_logs',
@@ -53,6 +54,23 @@ STEWARD_SPECS = (
              readonly=True, idempotent=True),
 )
 MAA_OUTPUT = output_schema({'result': {'type': 'object'}})
+LOOP_SPECS = (
+    ToolSpec('azurpilot_steward_get_goals', 'steward_get_goals',
+             '读取管家的长期目标、是否每天自动规划、运行时间。',
+             input_schema(), MAA_OUTPUT, readonly=True, idempotent=True),
+    ToolSpec('azurpilot_steward_set_goals', 'steward_set_goals',
+             '更新管家的长期目标，只改传入的字段。goals 是完整列表，用 Andrew 的原话，例如「这周活动 PT 刷满，物资别低于 5 万」。'
+             '目标不会放宽权限，规划出的每项修改仍由策略文件判定。',
+             input_schema({'goals': {'type': 'array', 'items': {'type': 'string', 'maxLength': 500}, 'maxItems': 20},
+                           'enabled': {'type': 'boolean'},
+                           'instance': INSTANCE,
+                           'run_at': {'type': 'array', 'maxItems': 6,
+                                      'items': {'type': 'string', 'pattern': '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}),
+             MAA_OUTPUT),
+    ToolSpec('azurpilot_steward_run_cycle', 'steward_run_cycle',
+             '马上跑一轮规划：读目标和状态，给出调整并生成日报。dry_run=true 只预演不写入。' + GATE_NOTE,
+             input_schema({'dry_run': {'type': 'boolean', 'default': True}}), MAA_OUTPUT, destructive=True),
+)
 MAA_SPECS = (
     ToolSpec('azurpilot_maa_status', 'maa_status',
              '明日方舟 MAA 的远程控制状态：待取任务、最近结果、MAA 界面里的关卡计划和花费开关。',
@@ -76,7 +94,7 @@ OKM_SPECS = (
              input_schema(), GATED_OUTPUT),
 )
 STEWARD_BY_NAME = {**{name: TOOL_BY_NAME[name] for name in READ_TOOLS},
-                   **{spec.name: spec for spec in STEWARD_SPECS + MAA_SPECS + OKM_SPECS}}
+                   **{spec.name: spec for spec in STEWARD_SPECS + LOOP_SPECS + MAA_SPECS + OKM_SPECS}}
 
 
 class StewardTools(Tools):
@@ -88,6 +106,10 @@ class StewardTools(Tools):
         self.calls, self.devices, self.failed_devices = base.calls, base.devices, base.failed_devices
         self.steward = steward
         steward.azurlane_services = self.services
+        self.loop = StewardLoop(self, steward)
+
+    def writes_locked(self):
+        return False
 
     def services(self):
         self.initialize()
@@ -177,6 +199,23 @@ class StewardTools(Tools):
                    for op in self.steward.list_pending()]
         return ToolResult({'status': 'success', 'pending': pending},
                           f'{len(pending)} 项等待审批' + (f"：{brief(op['summary'] for op in pending)}" if pending else ''))
+
+    def tool_steward_get_goals(self, arguments):
+        goals = vars(self.loop.goals())
+        return ToolResult({'status': 'success', 'result': goals}, f"{len(goals['goals'])} 条目标")
+
+    def tool_steward_set_goals(self, arguments):
+        if 'instance' in arguments:
+            self.configs.path(arguments['instance'])
+        goals = vars(self.loop.set_goals(**arguments))
+        return ToolResult({'status': 'success', 'result': goals}, f"目标已更新，共 {len(goals['goals'])} 条")
+
+    def tool_steward_run_cycle(self, arguments):
+        try:
+            result = self.loop.run(dry_run=arguments.get('dry_run', True))
+        except RuntimeError as exc:
+            raise ApiError('CONFLICT', str(exc)) from exc
+        return ToolResult({'status': 'success', 'result': result}, result['report'])
 
     def maa_result(self, result):
         if result.get('tier') == 'deny':

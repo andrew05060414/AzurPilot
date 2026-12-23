@@ -23,6 +23,10 @@ _sqlite_temp = tempfile.TemporaryDirectory(prefix='pytest-sqlite-temp-')
 os.environ['TMP'] = os.environ['TEMP'] = _sqlite_temp.name
 tempfile.tempdir = None
 
+# 本机可能配了真实的管家令牌，它会锁住通用 MCP 端点的写入；用例需要时自己设置。
+for _name in ('AZURPILOT_STEWARD_TOKEN', 'AZURPILOT_STEWARD_TOKEN_FILE', 'AZURPILOT_STEWARD_TELEGRAM'):
+    os.environ.pop(_name, None)
+
 
 def pytest_runtest_setup(item):
     """Windows 的 patch.dict 恢复环境时会从原生环境删除空值，需保持子进程继承一致。"""

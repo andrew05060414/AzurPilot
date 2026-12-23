@@ -135,6 +135,11 @@ class TelegramApprover:
             self._expires[op.operation_id] = _parse_time(op.expires_at)
         logger.info(f"Steward approval requested on Telegram: {op.operation_id}")
 
+    def send_text(self, text: str) -> bool:
+        """Send a plain message such as the daily report; Telegram caps one message at 4096 characters."""
+        self._call("sendMessage", chat_id=self._config.chat_id, text=text[:4096])
+        return True
+
     def handle_update(self, update: dict) -> None:
         callback = update.get("callback_query")
         if not callback:
