@@ -2275,6 +2275,10 @@ class AzurLaneAutoScript:
         from module.reward.reward import Reward
         Reward(config=self.config, device=self.device).run()
 
+    def equip_enhance(self):
+        from module.equipment.enhance import EquipEnhance
+        EquipEnhance(config=self.config, device=self.device).run()
+
     def awaken(self):
         from module.awaken.awaken import Awaken
         Awaken(config=self.config, device=self.device).run()

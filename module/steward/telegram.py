@@ -135,6 +135,11 @@ class TelegramApprover:
             self._expires[op.operation_id] = _parse_time(op.expires_at)
         logger.info(f"Steward approval requested on Telegram: {op.operation_id}")
 
+    def send_text(self, text: str) -> bool:
+        """Send a plain message such as the daily report; Telegram caps one message at 4096 characters."""
+        self._call("sendMessage", chat_id=self._config.chat_id, text=text[:4096])
+        return True
+
     def handle_update(self, update: dict) -> None:
         callback = update.get("callback_query")
         if not callback:
@@ -176,6 +181,9 @@ class TelegramApprover:
             timeout=POLL_TIMEOUT,
             allowed_updates=["callback_query"],
         )
+        if self._stop.is_set():
+            # 停止期间收到的点击不确认，留给下一个进程处理。
+            return
         for update in updates:
             self._offset = update["update_id"] + 1
             try:

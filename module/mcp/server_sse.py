@@ -318,41 +318,51 @@ async def mcp_asgi_app(scope, receive, send, streamable_manager=None):
         await _send_not_found(send)
 
 
-STEWARD_TOKEN_ENV = "AZURPILOT_STEWARD_TOKEN"
-STEWARD_TOKEN_FILE_ENV = "AZURPILOT_STEWARD_TOKEN_FILE"
 STEWARD_DENIED = {
     401: "Unauthorized: 管家端点需要管家专用令牌（Authorization: Bearer <令牌>）。",
     405: "Method Not Allowed",
     503: "Service Unavailable: 未配置管家令牌，管家端点已禁用。"
-         f"请设置环境变量 {STEWARD_TOKEN_ENV} 或 {STEWARD_TOKEN_FILE_ENV}。",
+         f"请设置环境变量 {mcp_auth.STEWARD_TOKEN_ENV} 或 {mcp_auth.STEWARD_TOKEN_FILE_ENV}。",
 }
 
 
-def steward_token():
-    """读取管家令牌：环境变量直给，或指向 D:\\Data\\secrets 下的文件；不写日志。"""
-    token = os.environ.get(STEWARD_TOKEN_ENV, "").strip()
-    if not token and os.environ.get(STEWARD_TOKEN_FILE_ENV):
-        try:
-            with open(os.environ[STEWARD_TOKEN_FILE_ENV], encoding="utf-8") as file:
-                token = file.read().strip()
-        except OSError:
-            logger.warning("[MCP] 管家令牌文件无法读取，管家端点保持禁用")
-    return token or None
-
-
-def start_steward_telegram():
-    """AZURPILOT_STEWARD_TELEGRAM=1 时在本进程启动 Telegram 审批（apply_pending 要和网关同进程）。"""
+def create_steward_telegram():
+    """AZURPILOT_STEWARD_TELEGRAM=1 时接入 Telegram 审批（apply_pending 要和网关同进程）；未启用返回 None。"""
     if os.environ.get("AZURPILOT_STEWARD_TELEGRAM", "").strip() != "1":
-        return
+        return None
     from module.steward import gate
     from module.steward.telegram import TelegramApprover
     try:
         approver = TelegramApprover()
     except Exception as error:
         logger.warning(f"Steward Telegram disabled: {type(error).__name__}")
-        return
+        return None
     gate.set_approver(approver)
-    approver.start()
+    return approver
+
+
+class StewardBackground:
+    """管家的规划循环和 Telegram 轮询线程。
+
+    由宿主生命周期启停。创建应用不启动线程：本模块导入时就会创建一个应用，WebUI 挂载时又创建一个。
+    """
+
+    def __init__(self, loop):
+        self.loop = loop
+        self.stops = []
+
+    def start(self):
+        if self.stops or not mcp_auth.steward_token():
+            return
+        self.stops.append(self.loop.start().set)
+        approver = create_steward_telegram()
+        if approver is not None:
+            approver.start()
+            self.stops.append(approver.stop)
+
+    def stop(self):
+        while self.stops:
+            self.stops.pop()()
 
 
 def create_steward_app(tools):
@@ -379,7 +389,7 @@ def create_steward_app(tools):
         if scope.get("method") != mcp_auth.ROUTE_METHODS[route]:
             await _send_denied(scope, send, 405, STEWARD_DENIED)
             return
-        token = steward_token()
+        token = mcp_auth.steward_token()
         if not token:
             await _send_denied(scope, send, 503, STEWARD_DENIED)
             return
@@ -471,8 +481,9 @@ def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False)
     )
     application.state.tools = tools
     if not legacy:
-        application.mount("/steward", create_steward_app(StewardTools(tools)))
-        start_steward_telegram()
+        steward_tools = StewardTools(tools)
+        application.mount("/steward", create_steward_app(steward_tools))
+        application.state.steward_background = StewardBackground(steward_tools.loop)
     application.state.streamable_manager = streamable_manager
     application.state.close_streamable = close_streamable_manager
     application.mount("/", bound_app)

@@ -18,6 +18,7 @@ Alas:
       - OneClickRetire
       - Enhance
       - OldRetire
+      - StorageFull
       - PublicEmotion
       - OilControl
       - YukikazeTaskManager
@@ -265,6 +266,9 @@ Reward:
     Awaken:
       - Scheduler
       - Awaken
+    EquipEnhance:
+      - Scheduler
+      - EquipEnhance
     Secretary:
       - Scheduler
       - Secretary

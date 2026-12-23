@@ -190,6 +190,10 @@
       "name": "认知觉醒哒喵！(ﾉ>ω<)ﾉ",
       "help": ""
     },
+    "EquipEnhance": {
+      "name": "装备强化",
+      "help": "自动强化编队舰船身上的装备"
+    },
     "Secretary": {
       "name": "秘书舰的说喵~ (*^▽^*)",
       "help": "自动检测秘书舰好感度，达到设定值后自动更换秘书舰喵~ (ฅ'ω'ฅ)"
@@ -858,6 +862,14 @@
     "LlmModel": {
       "name": "LLM 模型呢喵~ (=^-ω-^=)",
       "help": "填写已购买服务支持的模型名称，请以 https://platform.deepseek.com/ 或 https://platform.xiaomimimo.com/ 平台展示为准的说喵~ (*^▽^*)"
+    },
+    "VlmRecover": {
+      "name": "Error.VlmRecover.name",
+      "help": "Error.VlmRecover.help"
+    },
+    "VlmModel": {
+      "name": "Error.VlmModel.name",
+      "help": "Error.VlmModel.help"
     }
   },
   "Watchdog": {
@@ -1332,6 +1344,72 @@
       "help": "预热启动相对任务开始时间的提前量，仅用于尚无实测记录的首次预热呢喵~ (=^-ω-^=)每次预热成功后会自动记录本次实际耗时，之后按『上次实测耗时 + 2 分钟』自动提前，使游戏就绪后只需等待约 2 分钟哒喵！(•̀ω•́)"
     }
   },
+  "CoinRush": {
+    "_info": {
+      "name": "CoinRush._info.name",
+      "help": "CoinRush._info.help"
+    },
+    "Enable": {
+      "name": "CoinRush.Enable.name",
+      "help": "CoinRush.Enable.help"
+    },
+    "AutoOnHighOil": {
+      "name": "CoinRush.AutoOnHighOil.name",
+      "help": "CoinRush.AutoOnHighOil.help"
+    },
+    "FarmingTask": {
+      "name": "CoinRush.FarmingTask.name",
+      "help": "CoinRush.FarmingTask.help",
+      "auto": "auto",
+      "Main": "Main",
+      "Main2": "Main2",
+      "Main3": "Main3",
+      "Event": "Event",
+      "Event2": "Event2",
+      "Event3": "Event3",
+      "GemsFarming": "GemsFarming",
+      "ThreeOilLowCost": "ThreeOilLowCost"
+    },
+    "TargetCoins": {
+      "name": "CoinRush.TargetCoins.name",
+      "help": "CoinRush.TargetCoins.help"
+    },
+    "BalancerTargetCoins": {
+      "name": "CoinRush.BalancerTargetCoins.name",
+      "help": "CoinRush.BalancerTargetCoins.help"
+    },
+    "MinOil": {
+      "name": "CoinRush.MinOil.name",
+      "help": "CoinRush.MinOil.help"
+    },
+    "StartOil": {
+      "name": "CoinRush.StartOil.name",
+      "help": "CoinRush.StartOil.help"
+    },
+    "EmergencyOil": {
+      "name": "CoinRush.EmergencyOil.name",
+      "help": "CoinRush.EmergencyOil.help"
+    },
+    "HardLimit": {
+      "name": "CoinRush.HardLimit.name",
+      "help": "CoinRush.HardLimit.help"
+    },
+    "EmergencyFood": {
+      "name": "CoinRush.EmergencyFood.name",
+      "help": "CoinRush.EmergencyFood.help"
+    },
+    "EmergencyFoodOil": {
+      "name": "CoinRush.EmergencyFoodOil.name",
+      "help": "CoinRush.EmergencyFoodOil.help"
+    },
+    "OpsiPolicy": {
+      "name": "CoinRush.OpsiPolicy.name",
+      "help": "CoinRush.OpsiPolicy.help",
+      "suppress": "suppress",
+      "quick_only": "quick_only",
+      "idle_only": "idle_only"
+    }
+  },
   "DropRecord": {
     "_info": {
       "name": "小鱼干与海鲜掉落账本喵~ (ฅ'ω'ฅ)",
@@ -1505,6 +1583,19 @@
       "one_click_retire": "一键光速遣散领鱼干喵~ (ฅ'ω'ฅ)",
       "enhance": "猫条猛炫！长肉肉变强喵！(ง •_•)ง",
       "old_retire": "传统退役喵~ (ฅ'ω'ฅ)"
+    }
+  },
+  "StorageFull": {
+    "_info": {
+      "name": "装备满仓处理",
+      "help": "开箱、卸装、换装或商店购买时提示装备仓库已满，会自动拆解低稀有度装备。金色及以上装备不会自动拆解"
+    },
+    "DisassembleRarity": {
+      "name": "满仓时最高拆到",
+      "help": "从白色开始拆，不够 40 件时再拆更高一级，最高到这里选的稀有度",
+      "common": "普通（白）",
+      "rare": "稀有（蓝）",
+      "elite": "精锐（紫）"
     }
   },
   "PublicEmotion": {
@@ -2153,6 +2244,10 @@
       "name": "最少预留心情喵~",
       "help": "0 关闭，范围 0–150喵~ (ฅ'ω'ฅ)仅在包含「计算心情消耗」的模式下生效的说喵~ (*^▽^*)心情不足以完成下一轮出击并保持心情控制线时，延后任务，直到恢复至该值再继续；恢复后仍按原控制线连续出击呢喵~ (=^-ω-^=)例如设为 150、控制线为 30，会在不足以保持 30 时等待恢复至 150哒喵！(•̀ω•́)超过当前恢复上限时按上限等待；下一轮所需心情更高时以出击需求为准喵~ (=^-ω-^=)"
     },
+    "VerifyByDock": {
+      "name": "Emotion.VerifyByDock.name",
+      "help": "Emotion.VerifyByDock.help"
+    },
     "RecoveryWait": {
       "name": "心情预留恢复状态喵~",
       "help": ""
@@ -2576,7 +2671,8 @@
       "Main2": "主线捕鱼大队-2号喵！(ﾉ>ω<)ﾉ",
       "Main3": "主线捕鱼大队-3号喵！(ﾉ>ω<)ﾉ",
       "GemsFarming": "刷紧急委托喵~ (ฅ'ω'ฅ)",
-      "ThreeOilLowCost": "三滴油极限制省吃俭用流喵~ (=①ω①=)"
+      "ThreeOilLowCost": "三滴油极限制省吃俭用流喵~ (=①ω①=)",
+      "CoinRush": "CoinRush"
     }
   },
   "EventDaily": {
@@ -3185,6 +3281,36 @@
       "help": ""
     }
   },
+  "EquipEnhance": {
+    "_info": {
+      "name": "装备强化",
+      "help": "按编队逐艘检查已穿戴的装备，每次强化 1 级，直到目标等级。物资会低于底线、强化材料不够或读不清时跳过这件装备"
+    },
+    "FleetIndex": {
+      "name": "要强化的编队",
+      "help": "填编队编号，多个用逗号分隔，例如 1,2。范围 1 到 6"
+    },
+    "TargetLevel": {
+      "name": "目标强化等级",
+      "help": "装备达到此等级后不再强化",
+      "3": "+3",
+      "6": "+6",
+      "10": "+10",
+      "13": "+13"
+    },
+    "UseGoldParts": {
+      "name": "允许使用金色部件",
+      "help": "高等级强化要消耗金色部件。关闭时遇到需要金色部件的装备会跳过"
+    },
+    "CoinReserve": {
+      "name": "物资底线",
+      "help": "强化后物资会低于此值时停止"
+    },
+    "MaxUpgrades": {
+      "name": "每次最多强化次数",
+      "help": "一次任务里最多点多少次强化，每次提升 1 级"
+    }
+  },
   "Secretary": {
     "_info": {
       "name": "秘书舰设置喵~",
@@ -3704,6 +3830,10 @@
       "aegir": "埃吉尔喵~",
       "nakhimov": "纳希莫夫的说喵~ (*^▽^*)",
       "implacable": "怨仇喵~"
+    },
+    "NextTargets": {
+      "name": "PrivateQuarters.NextTargets.name",
+      "help": "PrivateQuarters.NextTargets.help"
     }
   },
   "Daily": {
@@ -3971,6 +4101,10 @@
     "_info": {
       "name": "大世界通用设置喵~",
       "help": "所有大世界功能都会使用这些设置的说喵~ (*^▽^*)\n使用此功能前必须通关大世界主线哒喵！(•̀ω•́)"
+    },
+    "Enable": {
+      "name": "OpsiGeneral.Enable.name",
+      "help": "OpsiGeneral.Enable.help"
     },
     "UseLogger": {
       "name": "使用坐标记录仪喵~",

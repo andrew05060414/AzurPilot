@@ -4,6 +4,8 @@ Goal: an AI "steward" manages Azur Lane (AzurPilot) and Arknights (MAA) from a o
 It may only act through a server-side gate. The gate decides every change from a policy file,
 never from the prompt.
 
+Design, tiers and guardrails: `docs/modules/infra/steward.md`.
+
 Tickets: PX-3167 (parent), PX-3171 gate, PX-3172 Telegram approvals, PX-3174 MAA.
 
 ## File ownership
@@ -66,6 +68,7 @@ def list_pending() -> list[PendingOperation]
 
 class Approver(Protocol):
     def submit(self, op: PendingOperation) -> None: ...
+    def send_text(self, text: str) -> bool: ...    # daily report
 def set_approver(approver: Approver) -> None       # default: no-op, op just stays pending
 ```
 

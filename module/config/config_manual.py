@@ -52,7 +52,7 @@ class ManualConfig:
     > PrivateQuarters
     > OpsiExplore
     > OpsiExploreCleanup
-    > Minigame > Awaken
+    > Minigame > Awaken > EquipEnhance
     > OpsiAshBeacon
     > OpsiDaily > OpsiShop > OpsiVoucher
     > OpsiScheduling

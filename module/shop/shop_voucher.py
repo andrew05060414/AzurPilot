@@ -248,6 +248,7 @@ class VoucherShop(ShopClerk, ShopStatus):
             if self.handle_retirement():
                 self.interval_reset(BACK_ARROW)
                 continue
+            self.handle_storage_full_in_shop()
             if self.shop_purchase_result_handle():
                 self.interval_reset(BACK_ARROW)
                 success = confirmed_purchase = True

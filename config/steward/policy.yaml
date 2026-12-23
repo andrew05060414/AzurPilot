@@ -32,6 +32,7 @@ rules:
   - {game: azurlane, key: "General.OldRetire.*", tier: ask, reason: 退役范围影响舰船去留}
   - {game: azurlane, key: "General.OneClickRetire.*", tier: ask, reason: 退役范围影响舰船去留}
   - {game: azurlane, key: "BoxDisassemble.*", tier: ask, reason: 拆解装备箱不可撤销}
+  - {game: azurlane, key: "General.StorageFull.DisassembleRarity", tier: ask, reason: 决定满仓时最高拆到哪级装备}
   - {game: azurlane, key: "General.OilControl.*", tier: ask, reason: 倒油策略影响石油存量}
   - {game: azurlane, key: "Gacha.*", tier: ask, reason: 建造卡池与数量消耗魔方和物资}
   - {game: azurlane, key: "OpsiShop.OpsiShop.*", tier: ask, reason: 大世界商店购买清单}
@@ -43,6 +44,15 @@ rules:
   - {game: azurlane, key: "Research.Research.UseCube", tier: free, reason: 魔方可自由使用（Andrew 2026-12-16）}
   - {game: azurlane, key: "Meowfficer.Meowfficer.BuyAmount", tier: free, bounds: {min: 0, max: 15}}
   - {game: azurlane, key: "Alas.CoinRush.*", tier: free}
+  # 装备强化：物资底线不能低于 5 万，超出范围直接拒绝
+  - {game: azurlane, key: "EquipEnhance.EquipEnhance.CoinReserve", tier: free, bounds: {min: 50000}}
+  - {game: azurlane, key: "EquipEnhance.EquipEnhance.MaxUpgrades", tier: free, bounds: {min: 1, max: 20}}
+  - {game: azurlane, key: "EquipEnhance.EquipEnhance.FleetIndex", tier: free}
+  - {game: azurlane, key: "EquipEnhance.EquipEnhance.TargetLevel", tier: ask, reason: 等级越高越费材料}
+  - {game: azurlane, key: "EquipEnhance.EquipEnhance.UseGoldParts", tier: ask, reason: 消耗金色强化部件}
+  # 「这周活动 PT 刷满，物资别低于 5 万」这类目标直接对应的设置
+  - {game: azurlane, key: "EventGeneral.EventGeneral.PtLimit", tier: free, bounds: {min: 0}}
+  - {game: azurlane, key: "EventGeneral.TaskBalancer.*", tier: free}
   - {game: azurlane, key: "*.StopCondition.*", tier: free}
   - {game: azurlane, key: "*.Campaign.Name", tier: free}
   - {game: azurlane, key: "*.Campaign.Event", tier: free}
@@ -58,6 +68,7 @@ rules:
   - {game: azurlane, task: "EventShop", tier: ask, reason: 活动商店购买}
   - {game: azurlane, task: "OpsiShop", tier: ask, reason: 大世界商店购买}
   - {game: azurlane, task: "PrivateQuarters", tier: ask, reason: 私人宿舍可能购买蛋糕}
+  - {game: azurlane, task: "EquipEnhance", tier: ask, reason: 强化消耗物资和强化材料}
   - {game: azurlane, task: "Restart", tier: ask, reason: 重启游戏}
   - {game: azurlane, task: "Main*", tier: free}
   - {game: azurlane, task: "Event*", tier: free}

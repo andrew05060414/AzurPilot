@@ -49,7 +49,13 @@ class _LazyMcpMount:
             if self._app is None:
                 from module.mcp.server_sse import create_app as create_mcp_app
                 self._app = create_mcp_app(self._configs, self._runtime, manage_runtime=False)
+                self._app.state.steward_background.start()
             return self._app
+
+    async def start_steward(self):
+        """配了管家令牌就提前装载：每日规划和 Telegram 审批不能等到有人访问 /mcp。"""
+        if mcp_auth.steward_token():
+            await asyncio.to_thread(self._load)
 
     async def __call__(self, scope, receive, send):
         app = self._app
@@ -70,6 +76,7 @@ class _LazyMcpMount:
     async def close(self):
         app = await asyncio.to_thread(self._take_for_close)
         if app is not None:
+            app.state.steward_background.stop()
             try:
                 close_streamable = getattr(app.state, 'close_streamable', None)
                 if close_streamable is not None:
@@ -146,6 +153,11 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
                         init_discord_rpc()
                     except Exception:
                         logger.exception('Discord RPC 启动失败，继续运行 WebUI')
+            if mcp_app is not None:
+                try:
+                    await mcp_app.start_steward()
+                except Exception:
+                    logger.exception('管家启动失败，继续运行 WebUI')
             yield
         finally:
             try:

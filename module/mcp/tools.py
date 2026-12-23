@@ -21,6 +21,7 @@ from module.config.time_source import now as current_time
 from module.mcp.device_contract import CONTROL_OPERATIONS, DeviceOperationError, load_frame, validate_shell
 from module.mcp.execution import BoundedCalls, DEVICE_TIMEOUTS, DeviceCleanupError, cleanup_device, run_device
 from module.mcp.registry import resolve, tool_definitions
+from module.runtime import mcp_auth
 from module.runtime.setting import State
 from module.statistics.metric_catalog import resolve_resource_label
 
@@ -411,6 +412,9 @@ class Tools:
             schema = legacy.input if legacy else spec.input
             self.validate_arguments(arguments, schema)
             canonical = self.transform_legacy(legacy, arguments)
+            if not spec.readonly and self.writes_locked():
+                raise ApiError('STEWARD_ONLY', '已启用管家端点，未设密码的通用端点只能读取；'
+                               '请改用 /mcp/steward，或先设置 WebUI 密码再带凭据调用')
             if spec.mutating:
                 operation, duplicate = self.operations.begin(spec, canonical)
                 if duplicate:
@@ -455,6 +459,10 @@ class Tools:
             if operation:
                 self.operations.fail(operation, payload)
             return self.error_result(payload)
+
+    def writes_locked(self):
+        """配了管家令牌却没设密码时，通用端点会成为绕过策略的后门，只留读取。"""
+        return mcp_auth.steward_token() is not None and not mcp_auth.enabled()
 
     def attach_operation(self, result, operation):
         result.payload['operation_id'] = operation.id
