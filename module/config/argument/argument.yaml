@@ -629,6 +629,10 @@ Retirement:
   RetireMode:
     value: one_click_retire
     option: [one_click_retire, enhance, old_retire]
+StorageFull:
+  DisassembleRarity:
+    value: rare
+    option: [do_not_scrap, common, rare, elite]
 PublicEmotion:
   Enable: false
   Tasks:
@@ -672,7 +676,7 @@ YukikazeTaskManager:
       > PrivateQuarters
       > OpsiExplore > OpsiExploreCleanup
       > OpsiPreventActionPointOverflow
-      > Minigame > Awaken
+      > Minigame > Awaken > EquipEnhance
       > OpsiAshBeacon
       > OpsiDaily > OpsiShop > OpsiVoucher > EventShop
       > OpsiAbyssal > OpsiStronghold > OpsiObscure > OpsiArchive
@@ -1339,6 +1343,18 @@ Awaken:
     option: [level120, level125]
   Favourite:
     value: false
+EquipEnhance:
+  FleetIndex: "1"
+  TargetLevel:
+    value: 10
+    option: [3, 6, 10, 13]
+  UseGoldParts: false
+  CoinReserve:
+    value: 50000
+    validate: [0, 600000]
+  MaxUpgrades:
+    value: 10
+    validate: [1, 100]
 Secretary:
   CustomFilter: |-
     ultra > super_rare > elite > rare > common

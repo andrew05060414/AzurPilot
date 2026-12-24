@@ -2,11 +2,14 @@
 包括装备识别、物品统计、拆解确认、材料购买数量设置，
 以及仓库已满异常处理等功能。"""
 
+from pathlib import Path
+
+import cv2
 import numpy as np
 
 from module.base.button import ButtonGrid
 from module.base.timer import Timer
-from module.base.utils import rgb2gray, lower_template_match_similarity
+from module.base.utils import crop, load_image, lower_template_match_similarity, rgb2gray
 from module.combat.assets import GET_ITEMS_1, GET_ITEMS_2
 from module.exception import ScriptError
 from module.logger import logger
@@ -25,11 +28,36 @@ EQUIPMENT_GRIDS = ButtonGrid(origin=(140, 88), delta=(159, 178), button_shape=(1
                              grid_shape=(7, 3), name='EQUIPMENT')
 EQUIPMENT_ITEMS = ItemGrid(EQUIPMENT_GRIDS, templates={}, amount_area=(90, 98, 123, 123))
 OCR_DISASSEMBLE_COUNT = Digit(DISASSEMBLE_COUNT_OCR, letter=(235, 235, 235))
+# 满仓时自动拆解的最高稀有度，对应 StorageFull_DisassembleRarity
+STORAGE_FULL_RARITY = {'do_not_scrap': 0, 'common': 1, 'rare': 2, 'elite': 3}
+# 金色及以上装备只拆白名单里的：目录下每张 PNG 是一件可拆装备的图标，没有图标就一件都不拆
+GOLD_RARITY = 4
+GOLD_WHITELIST = Path('config/steward/gold_equipment')
 
 
 class StorageFull(Exception):
     """仓库已满异常，当装备/材料仓库无剩余空间时抛出。"""
     pass
+
+
+def gold_whitelist_items(image, items, directory=GOLD_WHITELIST):
+    """从金色装备里挑出白名单允许拆解的。
+
+    Args:
+        image (np.ndarray): 拆解页面截图。
+        items (list[Item]): 当前页识别到的装备。
+        directory (Path): 白名单图标目录。
+
+    Returns:
+        list[Item]: 图标与白名单匹配的装备；白名单为空时返回空列表。
+    """
+    icons = [load_image(str(file)) for file in sorted(Path(directory).glob('*.png'))]
+    allowed = []
+    for item in items:
+        cell = crop(image, item.area, copy=False)
+        if any(cv2.matchTemplate(cell, icon, cv2.TM_CCOEFF_NORMED).max() > 0.9 for icon in icons):
+            allowed.append(item)
+    return allowed
 
 
 class StorageHandler(StorageUI):
@@ -38,6 +66,7 @@ class StorageHandler(StorageUI):
     继承 StorageUI 获取仓库页面导航能力。
     """
     storage_has_boxes = True
+    storage_full_disassembled = 0
 
     @staticmethod
     def _storage_box_template(rarity):
@@ -308,7 +337,7 @@ class StorageHandler(StorageUI):
 
         return used
 
-    def _storage_disassemble_equipment_execute_once(self, amount=40):
+    def _storage_disassemble_equipment_execute_once(self, amount=40, rarity=1):
         """执行一次装备拆解操作。
 
         在拆解页面中选取装备并确认拆解。最多选取 40 件装备。
@@ -316,6 +345,7 @@ class StorageHandler(StorageUI):
 
         Args:
             amount (int): 最多拆解的装备数量，上限为 40。
+            rarity (int): 当前筛选的稀有度，金色及以上只选白名单里的装备。
 
         Returns:
             int: 实际拆解的装备数量。
@@ -355,6 +385,8 @@ class StorageHandler(StorageUI):
         self.wait_until_stable(MATERIAL_STABLE_CHECK)
 
         items = EQUIPMENT_ITEMS.predict(self.device.image, name=False, amount=True)
+        if rarity >= GOLD_RARITY:
+            items = gold_whitelist_items(self.device.image, items)
         if not len(items):
             logger.warning('[仓库] 仓库中没有可拆解的物品')
             return 0
@@ -462,10 +494,12 @@ class StorageHandler(StorageUI):
                 logger.info('达到目标数量，停止')
                 break
 
-            if amount - disassembled < 40:
-                disassembled += self._storage_disassemble_equipment_execute_once(amount=amount - disassembled)
-            else:
-                disassembled += self._storage_disassemble_equipment_execute_once()
+            once = self._storage_disassemble_equipment_execute_once(
+                amount=min(amount - disassembled, 40), rarity=rarity)
+            if once <= 0 and rarity >= GOLD_RARITY:
+                logger.info('[仓库] 没有白名单里的金色装备，停止')
+                break
+            disassembled += once
 
         self.equipment_filter_set()
         return disassembled
@@ -576,14 +610,34 @@ class StorageHandler(StorageUI):
 
         return used
 
-    def handle_storage_full(self, rarity=1, amount=40):
+    def storage_full_disassemble(self, amount=40):
+        """满仓时由低到高逐个稀有度拆解，拆够数量或到达配置的最高稀有度为止。
+
+        Args:
+            amount (int): 期望拆解的装备数量，实际数量可能更多。
+
+        Returns:
+            int: 实际拆解的装备数量。
+
+        Pages:
+            in: page_storage, equipment, DISASSEMBLE_CANCEL
+            out: page_storage, equipment, DISASSEMBLE_CANCEL
+        """
+        disassembled = 0
+        for rarity in range(1, STORAGE_FULL_RARITY[self.config.StorageFull_DisassembleRarity] + 1):
+            disassembled += self._storage_disassemble_equipment_execute(
+                rarity=rarity, amount=amount - disassembled)
+            if disassembled >= amount:
+                break
+        return disassembled
+
+    def handle_storage_full(self, amount=40):
         """处理装备仓库满仓弹窗。
 
         检测 EQUIPMENT_FULL 弹窗并自动拆解装备腾出空间。
-        处理完成后返回到弹窗出现前的页面。
+        处理完成后返回到弹窗出现前的页面，拆解数量记在 storage_full_disassembled。
 
         Args:
-            rarity (int): 拆解时使用的装备稀有度筛选，1=普通, 2=稀有, 3=精锐, 4=超稀有。
             amount (int): 期望拆解的装备数量，实际数量 >= 期望值。
 
         Returns:
@@ -599,9 +653,9 @@ class StorageHandler(StorageUI):
         # 检测到 EQUIPMENT_FULL 弹窗，进入拆解流程
         logger.info('[仓库] 处理仓库已满')
         self.ui_click(EQUIPMENT_FULL, check_button=DISASSEMBLE_CANCEL, skip_first_screenshot=True, retry_wait=3)
-        disassembled = self._storage_disassemble_equipment_execute(rarity=rarity, amount=amount)
-        if disassembled <= 0:
-            logger.warning('[仓库] 仓库已满但无法拆解任何装备')
+        self.storage_full_disassembled = self.storage_full_disassemble(amount)
+        if self.storage_full_disassembled <= 0:
+            logger.warning('[仓库] 仓库已满但没有可拆的装备，请手动整理或调高满仓拆解稀有度')
 
         # 退出拆解页面，返回之前的页面
         skip_first_screenshot = True
@@ -622,3 +676,24 @@ class StorageHandler(StorageUI):
                 break
 
         return True
+
+    def handle_storage_full_in_shop(self):
+        """商店购买时仓库已满：清理后重新执行当前任务。
+
+        从仓库返回商店后可能不在原来的标签页，按原坐标继续点击会买错东西，
+        所以交回调度器从头进入商店。没有可拆的装备时延后到次日，避免反复重试。
+
+        Returns:
+            bool: 没有满仓弹窗时返回 False。
+
+        Raises:
+            TaskEnd: 处理过满仓弹窗。
+
+        Pages:
+            in: 商店页面
+        """
+        if not self.handle_storage_full():
+            return False
+        if self.storage_full_disassembled <= 0:
+            self.config.task_delay(server_update=True)
+        self.config.task_stop('装备仓库已满，已清理，重新执行任务')

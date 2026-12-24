@@ -2,3 +2,5 @@
 *
 !.gitignore
 !policy.yaml
+!gold_equipment/
+!gold_equipment/**

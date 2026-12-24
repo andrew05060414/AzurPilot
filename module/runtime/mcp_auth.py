@@ -14,6 +14,7 @@ ASGI 子应用，所以这里单独做一层。密钥复用 WebUI 密码（``--k
 from module.base.runtime_params import SESSION_DISCONNECT_GRACE_SECONDS, SESSION_MAX_ENTRIES, SESSION_TTL_SECONDS
 import ipaddress
 import logging
+import os
 import re
 import secrets
 import threading
@@ -110,6 +111,22 @@ def check(candidate) -> bool:
     except (TypeError, UnicodeError):
         # 含孤立代理对等无法编码的输入一律判否，不要抛出 500。
         return False
+
+
+STEWARD_TOKEN_ENV = "AZURPILOT_STEWARD_TOKEN"
+STEWARD_TOKEN_FILE_ENV = "AZURPILOT_STEWARD_TOKEN_FILE"
+
+
+def steward_token():
+    """读取管家令牌：环境变量直给，或指向 D:\\Data\\secrets 下的文件；不写日志。"""
+    token = os.environ.get(STEWARD_TOKEN_ENV, "").strip()
+    if not token and os.environ.get(STEWARD_TOKEN_FILE_ENV):
+        try:
+            with open(os.environ[STEWARD_TOKEN_FILE_ENV], encoding="utf-8") as file:
+                token = file.read().strip()
+        except OSError:
+            logging.getLogger("azurpilot-mcp").warning("[MCP] 管家令牌文件无法读取，管家端点保持禁用")
+    return token or None
 
 
 def route_of(path: str) -> str | None:

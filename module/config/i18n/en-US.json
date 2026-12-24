@@ -190,6 +190,10 @@
       "name": "Cognitive Awakening",
       "help": ""
     },
+    "EquipEnhance": {
+      "name": "Enhance Equipment",
+      "help": "Enhance the gear worn by ships in your fleets"
+    },
     "Secretary": {
       "name": "Secretary",
       "help": "Automatically monitor the secretary ship's affinity and replace it when it reaches 90 affinity"
@@ -1579,6 +1583,20 @@
       "one_click_retire": "Retire with one click",
       "enhance": "Enhance",
       "old_retire": "Traditional retirement"
+    }
+  },
+  "StorageFull": {
+    "_info": {
+      "name": "Full Equipment Storage",
+      "help": "Scraps low-rarity gear when the game reports that equipment storage is full. Super Rare gear and above is never scrapped automatically"
+    },
+    "DisassembleRarity": {
+      "name": "Highest Rarity to Scrap",
+      "help": "Starts with Common and moves up only when fewer than 40 pieces were scrapped",
+      "do_not_scrap": "Do not scrap",
+      "common": "Common",
+      "rare": "Rare",
+      "elite": "Elite"
     }
   },
   "PublicEmotion": {
@@ -3262,6 +3280,36 @@
     "Favourite": {
       "name": "Only awaken favorited ships",
       "help": ""
+    }
+  },
+  "EquipEnhance": {
+    "_info": {
+      "name": "Enhance Equipment",
+      "help": "Checks the gear worn by each ship in the selected fleets and enhances it one level at a time up to the target. Skips a piece when coins would drop below the reserve, or when materials are short or unreadable"
+    },
+    "FleetIndex": {
+      "name": "Fleets",
+      "help": "Fleet numbers from 1 to 6, separated by commas, for example 1,2"
+    },
+    "TargetLevel": {
+      "name": "Target Level",
+      "help": "Gear at or above this level is left alone",
+      "3": "+3",
+      "6": "+6",
+      "10": "+10",
+      "13": "+13"
+    },
+    "UseGoldParts": {
+      "name": "Use Gold Parts",
+      "help": "Higher levels need gold upgrade parts. When off, gear that needs them is skipped"
+    },
+    "CoinReserve": {
+      "name": "Coin Reserve",
+      "help": "Stops when enhancing would bring coins below this value"
+    },
+    "MaxUpgrades": {
+      "name": "Max Enhancements per Run",
+      "help": "Each enhancement raises one piece of gear by one level"
     }
   },
   "Secretary": {

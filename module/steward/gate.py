@@ -28,12 +28,17 @@ KEEP_DECIDED = 200
 class Approver(Protocol):
     def submit(self, op: PendingOperation) -> None: ...
 
+    def send_text(self, text: str) -> bool: ...
+
 
 class SilentApprover:
     """默认审批渠道：不通知，审批单留在队列里等人处理。"""
 
     def submit(self, op: PendingOperation) -> None:
         pass
+
+    def send_text(self, text: str) -> bool:
+        return False
 
 
 def describe(change: Change) -> str:
