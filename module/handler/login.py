@@ -364,7 +364,9 @@ class LoginHandler(UI):
             # 更新和维护
             if self.appear_then_click(MAINTENANCE_ANNOUNCE, offset=(30, 30), interval=5):
                 continue
-            if self.appear_then_click(LOGIN_GAME_UPDATE, offset=(30, 30), interval=5):
+            # LOGIN_GAME_UPDATE_2 是国服新版「更新提示」弹窗：认标题，点「确定」
+            if self.appear_then_click(LOGIN_GAME_UPDATE, offset=(30, 30), interval=5) \
+                    or self.appear_then_click(LOGIN_GAME_UPDATE_2, offset=(30, 30), interval=5):
                 client_update_watching = True
                 client_update_watch_timer.reset()
                 client_update_confirm.reset()

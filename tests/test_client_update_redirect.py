@@ -223,6 +223,30 @@ class ClientUpdateLoginFlowTests(unittest.TestCase):
             [call(LOGIN_GAME_UPDATE), call(LOGIN_CHECK)],
         )
 
+    def test_new_layout_update_prompt_is_confirmed(self):
+        """2026-12-24 实机「更新提示」弹窗（PX-3497）：点中「确定」并继续登录到主界面。"""
+        login = make_login_handler()
+        prompt_image = load_image('./tests/fixtures/login_update_dialog/update_prompt_cn.png')
+        main_image = load_image(page_main.check_button.file)
+        clock = [100.0]
+        clicked = []
+        login.device.click.side_effect = lambda button, **kwargs: clicked.append(button.button)
+
+        def screenshot():
+            if login.device.screenshot.call_count > 15:
+                self.fail('未点击更新弹窗的「确定」')
+            clock[0] += 1.0
+            login.device.image = (main_image if clicked else prompt_image).copy()
+
+        login.device.screenshot.side_effect = screenshot
+        with patch('module.base.timer.time', side_effect=lambda: clock[0]):
+            self.assertTrue(login._handle_app_login())
+
+        self.assertEqual(len(clicked), 1)
+        x1, y1, x2, y2 = clicked[0]
+        # 截图中「确定」按钮的实际范围
+        self.assertTrue(698 <= x1 < x2 <= 876 and 447 <= y1 < y2 <= 499, clicked[0])
+
     def test_transient_single_external_frame_does_not_false_trigger(self):
         """负例：点击 LOGIN_GAME_UPDATE 后仅瞬时出现 1 帧外部包名，回到游戏后取消判定。"""
         login = make_login_handler()
