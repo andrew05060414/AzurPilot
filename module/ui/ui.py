@@ -32,10 +32,10 @@ from module.base.timer import Timer
 from module.combat.assets import GET_ITEMS_1, GET_ITEMS_2, GET_SHIP
 from module.config.deep import deep_get
 from module.exception import (ChannelAccountLoginRequiredError, GameNotRunningError,
-                              GamePageUnknownError, GameStuckError, RequestHumanTakeover)
+                              GamePageUnknownError, GameStuckError, LoginTitleStuckError, RequestHumanTakeover)
 from module.exercise.assets import EXERCISE_PREPARATION
 from module.handler.assets import (AUTO_SEARCH_MENU_EXIT, BATTLE_PASS_NEW_SEASON, BATTLE_PASS_NOTICE,
-                                   BILIBILI_LOGIN_BUTTON, BILIBILI_LOGIN_RECORD, GAME_TIPS,
+                                   BILIBILI_LOGIN_BUTTON, BILIBILI_LOGIN_RECORD, GAME_TIPS, GET_MISSION,
                                    LOGIN_ANNOUNCE, LOGIN_ANNOUNCE_2, LOGIN_CHECK, LOGIN_RETURN_SIGN,
                                    MAINTENANCE_ANNOUNCE, MONTHLY_PASS_NOTICE)
 from module.handler.info_handler import InfoHandler
@@ -699,7 +699,6 @@ class UI(InfoHandler):
 
         return False
 
-    _TENCENT_CHANNEL_PACKAGE = 'com.tencent.tmgp.bilibili.blhx'
     # 1280x720 标准分辨率下，腾讯应用宝未登录页底部的「微信登录」(绿)与「QQ登录」(蓝)按钮区域。
     _TENCENT_WECHAT_LOGIN_AREA = (451, 557, 628, 598)
     _TENCENT_QQ_LOGIN_AREA = (650, 557, 828, 598)
@@ -753,9 +752,7 @@ class UI(InfoHandler):
         Returns:
             bool: True 表示当前停在微信/QQ人工登录页，无法自动点击进入。
         """
-        if (self.config.SERVER != 'cn'
-                or deep_get(self.config.data, 'Alas.Emulator.PackageName', default='')
-                != self._TENCENT_CHANNEL_PACKAGE):
+        if not self.is_tencent_channel():
             return False
         image = getattr(self.device, 'image', None)
         if image is None:
@@ -789,6 +786,64 @@ class UI(InfoHandler):
             if holder is not None:
                 setattr(holder, '_account_login_required_error', error)
         raise error
+
+    # 标题页连续点击上限。近三个月 2286 次成功登录中，自动登录最慢 58 秒、点击 8 次，
+    # 取两倍以上余量；LOADING 会让两次点击间隔拉长到 60 秒，因此同时限制时长。
+    _LOGIN_TITLE_MAX_CLICKS = 20
+    _LOGIN_TITLE_MAX_SECONDS = 180
+    _login_title_clicks = 0
+    _login_title_total = None
+    _login_title_idle = None
+
+    def login_title_clear(self):
+        """重置标题页连续点击的次数与计时。"""
+        self._login_title_clicks = 0
+        self._login_title_total = None
+        self._login_title_idle = Timer(120)
+
+    def login_title_click(self, button):
+        """点击标题页按钮，应用宝渠道服长时间离不开标题页时提前报错。
+
+        账号登录数据失效后点击标题页不再有效，交给通用的 50 次点击保护要空转数分钟。
+
+        Args:
+            button (Button): LOGIN_CHECK 或标题页弹窗的确定按钮。
+
+        Raises:
+            LoginTitleStuckError: 连续点击次数或时长超过上限。
+        """
+        if self.is_tencent_channel():
+            # 超过两轮 LOADING 没有再点标题页，说明期间已进入游戏，重新计数。
+            if self._login_title_idle is None or self._login_title_idle.reached():
+                self.login_title_clear()
+            if self._login_title_total is None:
+                self._login_title_total = Timer(self._LOGIN_TITLE_MAX_SECONDS).start()
+            if (self._login_title_clicks >= self._LOGIN_TITLE_MAX_CLICKS
+                    or self._login_title_total.reached()):
+                clicks = self._login_title_clicks
+                self.login_title_clear()
+                raise LoginTitleStuckError(f'[登录] 点击 {clicks} 次后仍停在标题页，无法进入游戏')
+            self._login_title_clicks += 1
+            self._login_title_idle.reset()
+        self.device.click(button)
+
+    def handle_login_title_popup(self):
+        """限次确认应用宝标题页弹窗。弹窗有时一次点掉后就能正常登录，因此保留点击。
+
+        Returns:
+            bool: 是否停在标题页弹窗上。
+
+        Raises:
+            LoginTitleStuckError: 弹窗反复确认后仍未消失。
+        """
+        if not self.is_login_title_popup():
+            return False
+        if self.appear(GET_MISSION, offset=(30, 30), interval=5):
+            logger.info('[登录] 标题页弹窗，可能是登录数据失效，点击确定')
+            self.login_title_click(GET_MISSION)
+        # 弹窗本就静止，由上面的上限负责退出，避免较小的 LoginWaitTimeout 先判成画面卡死。
+        self.device.clear_image_stuck()
+        return True
 
     def handle_bilibili_login_record(self):
         """处理 B 站客户端偶发的已保存账号登录记录弹窗。
@@ -828,6 +883,8 @@ class UI(InfoHandler):
 
         # 科研弹窗、断线重连弹窗
         if self.handle_popup_confirm("UI_ADDITIONAL"):
+            return True
+        if self.handle_login_title_popup():
             return True
         if self.handle_urgent_commission():
             return True
@@ -908,7 +965,8 @@ class UI(InfoHandler):
             return True
         if self.is_tencent_channel_login_required():
             self.raise_tencent_channel_login_required()
-        if self.appear_then_click(LOGIN_CHECK, offset=(30, 30), interval=3):
+        if self.appear(LOGIN_CHECK, offset=(30, 30), interval=3):
+            self.login_title_click(LOGIN_CHECK)
             return True
         if self.appear_then_click(MAINTENANCE_ANNOUNCE, offset=(30, 30), interval=3):
             return True

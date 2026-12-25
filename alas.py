@@ -1476,7 +1476,7 @@ class AzurLaneAutoScript:
             handle_notify(
                 self.config.Error_OnePushConfig,
                 title=f"AzurPilot <{self.config_name}> 需要人工重新登录",
-                content=f"<{self.config_name}> 检测到腾讯应用宝渠道服停在微信/QQ登录页，已停止调度，请手动登录后重启。",
+                content=f"<{self.config_name}> {error}。已停止调度，请手动登录后重启。",
             )
         except Exception as notify_error:
             logger.warning(f'[AzurPilot] 发送重新登录推送通知失败: {notify_error}')
@@ -1484,7 +1484,7 @@ class AzurLaneAutoScript:
             notify_webui(
                 self.config_name,
                 title=f"{self.config_name} 需要重新登录游戏账号",
-                content="检测到微信/QQ登录页，已停止自动重试，请手动登录后再启动。",
+                content=f"{error}。已停止自动重试，请手动登录后再启动。",
             )
         except Exception as notify_error:
             logger.warning(f'[AzurPilot] 发送重新登录 WebUI 通知失败: {notify_error}')

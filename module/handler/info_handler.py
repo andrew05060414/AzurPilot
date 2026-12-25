@@ -25,6 +25,7 @@ from module.base.color_profile import color_profile_peaks
 from module.base.timer import Timer
 from module.base.utils import *
 from module.combat.assets import BATTLE_PREPARATION
+from module.config.deep import deep_get
 from module.exception import CampaignEnd, GameNotRunningError, GameTooManyClickError, ScriptEnd
 from module.handler.assets import *
 from module.logger import logger
@@ -278,6 +279,27 @@ class InfoHandler(ModuleBase):
             POPUP_CANCEL_WHITE, POPUP_CONFIRM_WHITE, POPUP_CONFIRM_WHITE_BOLD,
         ])
 
+    _TENCENT_CHANNEL_PACKAGE = 'com.tencent.tmgp.bilibili.blhx'
+
+    def is_tencent_channel(self) -> bool:
+        """当前配置是否为国服腾讯应用宝渠道包。"""
+        return (self.config.SERVER == 'cn'
+                and deep_get(self.config.data, 'Alas.Emulator.PackageName', default='')
+                == self._TENCENT_CHANNEL_PACKAGE)
+
+    def is_login_title_popup(self) -> bool:
+        """检测应用宝渠道服标题页上的单按钮「信息」弹窗（如「登录数据失效」）。
+
+        该弹窗与紧急委托共用同位置的「确定」，正文又常被 LOADING 动画遮住，读不到文字。
+        弹窗遮罩会模糊并压暗背景，因此用背景里标题页独有的适龄提示图标来区分。
+
+        Returns:
+            bool: True 表示弹窗背后是标题页，而非游戏内页面。
+        """
+        return (self.appear(GET_MISSION, offset=(30, 30))
+                and self.appear(LOGIN_TITLE_BLURRED, offset=(10, 10), similarity=0.8)
+                and self.is_tencent_channel())
+
     _hot_fix_check_wait = Timer(6)
 
     def handle_urgent_commission(self, drop=None):
@@ -296,6 +318,9 @@ class InfoHandler(ModuleBase):
         if self.appear(FLEET_UNAVAILABLE, offset=(160, 30)):
             return False
         appear = self.appear(GET_MISSION, offset=True, interval=2)
+        # 标题页弹窗由登录流程限次处理，不是紧急委托。
+        if appear and self.is_login_title_popup():
+            return False
         if appear:
             logger.info('[处理器-委托] 收到紧急委托')
             if drop:

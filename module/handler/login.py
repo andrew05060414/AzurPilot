@@ -52,6 +52,7 @@ from module.exception import (
     ChannelAccountLoginRequiredError,
     GameClientUpdateRequiredError,
     GameNotRunningError,
+    LoginTitleStuckError,
 )
 from module.handler.assets import *
 from module.logger import logger
@@ -67,6 +68,11 @@ from module.ui.ui import UI
 
 # 4399 渠道服悬浮球处理的坐标与常量统一定义在 module/handler/channel_float.py，
 # 此处仅导入使用（见文件头部 import），避免两处定义不同步。
+
+# 应用宝渠道服登录持续停在标题页多少秒后，停机等待人工登录。
+# 登录数据失效可能自行恢复（2026-12-23 连败 3 次、约 34 分钟后重启成功），不能只看失败次数；
+# 历史上超过 1 小时的都拖了数小时以上或等到人工处理。
+LOGIN_TITLE_STUCK_STOP_SECONDS = 3600
 
 # 点击 LOGIN_GAME_UPDATE 后可能被强更弹窗拉起的外部浏览器、应用商店及系统安装器包名（小写归一化）。
 # 不含桌面 launcher，避免把普通闪退回桌面误判为客户端强更。
@@ -195,6 +201,7 @@ class LoginHandler(UI):
             GameClientUpdateRequiredError: 点击更新弹窗后跳转外部更新应用，需人工升级客户端。
         """
         logger.hr('应用登录')
+        self.login_title_clear()
 
         confirm_timer = Timer(1.5, count=4).start()
         orientation_timer = Timer(5)
@@ -317,6 +324,8 @@ class LoginHandler(UI):
             # 结束条件
             if self.is_in_main():
                 if confirm_timer.reached():
+                    if login_success:
+                        logger.info('[登录] 登录成功')
                     logger.info('[登录] 登录到主界面确认')
                     break
             else:
@@ -337,13 +346,15 @@ class LoginHandler(UI):
                 continue
             else:
                 tencent_login_confirm.reset()
+            if self.handle_login_title_popup():
+                continue
             if self.match_template_color(LOGIN_CHECK, offset=(30, 30), interval=5):
-                self.device.click(LOGIN_CHECK)
+                self.login_title_click(LOGIN_CHECK)
                 client_update_watching = False
                 client_update_package = ''
                 client_update_probe_misses = 0
                 if not login_success:
-                    logger.info('[登录] 登录成功')
+                    logger.info('[登录] 点击标题页，等待进入游戏')
                     login_success = True
             if self.appear(ANDROID_NO_RESPOND, offset=(30, 30), interval=5):
                 logger.warning('[登录] 模拟器无响应')
@@ -648,6 +659,31 @@ class LoginHandler(UI):
             return RESTART_OPERATION_TIMEOUT
         return timeout
 
+    # 状态放在类上：每次登录都会新建处理器，模拟器重启还会重建 device。
+    _login_title_stuck_timer = Timer(LOGIN_TITLE_STUCK_STOP_SECONDS)
+    # 两次失败相隔过久，说明中间已从其他途径进入游戏，重新计时。
+    _login_title_stuck_idle = Timer(1800)
+
+    def _handle_login_title_stuck(self, error):
+        """累计登录持续停在标题页的时长，超过上限时停机等待人工登录。
+
+        Args:
+            error (LoginTitleStuckError): 本次登录的标题页卡死异常。
+
+        Raises:
+            ChannelAccountLoginRequiredError: 持续 LOGIN_TITLE_STUCK_STOP_SECONDS 秒仍无法登录。
+        """
+        if not self._login_title_stuck_idle.started() or self._login_title_stuck_idle.reached():
+            self._login_title_stuck_timer.reset()
+        self._login_title_stuck_idle.reset()
+        minutes = int(self._login_title_stuck_timer.current_time() // 60)
+        logger.warning(f'{error}，已持续 {minutes} 分钟')
+        if self._login_title_stuck_timer.reached():
+            self._login_title_stuck_idle.clear()
+            self.raise_tencent_channel_login_required(
+                f'登录连续 {minutes} 分钟停在标题页，疑似腾讯应用宝渠道服登录数据失效，需要人工重新登录'
+            )
+
     def handle_app_login(self):
         """处理应用登录流程入口。
 
@@ -658,6 +694,7 @@ class LoginHandler(UI):
             GameStuckError: 游戏卡死。
             GameTooManyClickError: 点击次数过多。
             GameNotRunningError: 游戏未运行。
+            ChannelAccountLoginRequiredError: 应用宝渠道服账号登录态失效，需人工重新登录。
         """
         logger.info('[登录] 处理应用登录')
         self.device.screenshot_interval_set(1.0)
@@ -670,6 +707,10 @@ class LoginHandler(UI):
                     image_stuck=login_wait_timeout,
                     long_wait=max(login_wait_timeout, self.device.stuck_timer_long.limit)):
                 self._handle_app_login()
+            self._login_title_stuck_idle.clear()
+        except LoginTitleStuckError as error:
+            self._handle_login_title_stuck(error)
+            raise
         finally:
             self.device.screenshot_interval_set()
 

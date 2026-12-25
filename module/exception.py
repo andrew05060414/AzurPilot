@@ -202,6 +202,10 @@ class FleetManagementError(RequestHumanTakeover):
     """编队页面、卡面或操作结果未确认；不靠OCR判断，也不通过重启重复换船。"""
 
 
+class LoginTitleStuckError(GameStuckError):
+    """反复点击后仍停在游戏标题页，无法进入游戏；按卡死处理，重启游戏恢复。"""
+
+
 class ChannelAccountLoginRequiredError(RequestHumanTakeover):
     """渠道服账号登录态已失效，停在微信/QQ等人工授权登录页；停止调度，不重启游戏或模拟器。"""
 
