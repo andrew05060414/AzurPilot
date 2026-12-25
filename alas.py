@@ -2444,6 +2444,10 @@ class AzurLaneAutoScript:
         from module.event.campaign_abcd import CampaignABCD
         CampaignABCD(config=self.config, device=self.device).run()
 
+    def event_hard(self):
+        from module.event.campaign_hard import EventHard
+        EventHard(config=self.config, device=self.device).run()
+
     def event_sp(self):
         from module.event.campaign_sp import CampaignSP
         CampaignSP(config=self.config, device=self.device).run()

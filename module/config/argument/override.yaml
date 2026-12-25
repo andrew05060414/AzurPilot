@@ -211,6 +211,34 @@ EventD:
     StageIncrease: false
     GetNewShip: false
     ReachLevel: 0
+EventHard:
+  Scheduler:
+    SuccessInterval: 30
+    FailureInterval: 30
+    ServerUpdate: 00:00
+  Campaign:
+    ContinueAfterRestart: false
+    Name: dynamic
+    MultipleSortiesCount:
+      display: display
+    Mode: hard
+    UseClearMode: false
+    UseAutoSearch: false
+    Use2xBook: false
+    AmbushEvade: true
+  StopCondition:
+    RunCount: 0
+    MapAchievement: non_stop
+    StageIncrease: false
+    GetNewShip: false
+    ReachLevel: 0
+  Fleet:
+    FleetOrder:
+      display: display
+      value: fleet1_standby_fleet2_all
+      option: [fleet1_standby_fleet2_all]
+  Emotion:
+    Mode: ignore
 EventSp:
   Scheduler:
     SuccessInterval: 30

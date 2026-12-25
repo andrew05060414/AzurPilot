@@ -314,7 +314,7 @@ class GeneratedConfig:
     PublicEmotion_FleetOnsen = False
 
     # 配置组 `YukikazeTaskManager`
-    YukikazeTaskManager_TaskPriorityAdjustment = 'Restart\n> OpsiCrossMonth\n> Commission > Tactical > Research\n> Exercise\n> Dorm > Meowfficer > Guild > Gacha\n> Reward > StorageStatistics\n> ShopFrequent > ShopOnce > Shipyard > Freebies\n> PrivateQuarters\n> OpsiExplore > OpsiExploreCleanup\n> OpsiPreventActionPointOverflow\n> Minigame > Awaken > EquipEnhance\n> OpsiAshBeacon\n> OpsiDaily > OpsiShop > OpsiVoucher > EventShop\n> OpsiAbyssal > OpsiStronghold > OpsiObscure > OpsiArchive\n> Daily > LimitChallenge > Hard > OpsiAshBeacon > OpsiMonthBoss\n> Sos > EventSp > EventA > EventB > EventC > EventD\n> RaidDaily > CoalitionSp > WarArchives > MaritimeEscort\n> IslandJuuEatery > IslandJuuCoffee > IslandGrill > IslandTeahouse > IslandRestaurant\n> IslandFarm > IslandRancher > IslandMineForest > IslandDailyGather > IslandManufacture\n> IslandAirDrop > IslandBusiness > IslandDailyOrder > IslandDailyInteract > IslandPearlSell > IslandCargoPreparation\n> Event > Event2 > Event3 > Raid > Hospital > HospitalEvent > Coalition > RaidScuttle > Main > Main2 > Main3\n> OpsiScheduling\n> OpsiMeowfficerFarming\n> GemsFarming\n> Ambush11\n> OpsiHazard1Leveling\n> ThreeOilLowCost\n> OperationHandover'
+    YukikazeTaskManager_TaskPriorityAdjustment = 'Restart\n> OpsiCrossMonth\n> Commission > Tactical > Research\n> Exercise\n> Dorm > Meowfficer > Guild > Gacha\n> Reward > StorageStatistics\n> ShopFrequent > ShopOnce > Shipyard > Freebies\n> PrivateQuarters\n> OpsiExplore > OpsiExploreCleanup\n> OpsiPreventActionPointOverflow\n> Minigame > Awaken > EquipEnhance\n> OpsiAshBeacon\n> OpsiDaily > OpsiShop > OpsiVoucher > EventShop\n> OpsiAbyssal > OpsiStronghold > OpsiObscure > OpsiArchive\n> Daily > LimitChallenge > Hard > OpsiAshBeacon > OpsiMonthBoss\n> Sos > EventSp > EventA > EventB > EventC > EventD > EventHard\n> RaidDaily > CoalitionSp > WarArchives > MaritimeEscort\n> IslandJuuEatery > IslandJuuCoffee > IslandGrill > IslandTeahouse > IslandRestaurant\n> IslandFarm > IslandRancher > IslandMineForest > IslandDailyGather > IslandManufacture\n> IslandAirDrop > IslandBusiness > IslandDailyOrder > IslandDailyInteract > IslandPearlSell > IslandCargoPreparation\n> Event > Event2 > Event3 > Raid > Hospital > HospitalEvent > Coalition > RaidScuttle > Main > Main2 > Main3\n> OpsiScheduling\n> OpsiMeowfficerFarming\n> GemsFarming\n> Ambush11\n> OpsiHazard1Leveling\n> ThreeOilLowCost\n> OperationHandover'
 
     # 配置组 `OneClickRetire`
     OneClickRetire_KeepLimitBreak = 'keep_limit_break'  # keep_limit_break, do_not_keep
@@ -618,6 +618,10 @@ class GeneratedConfig:
     # 配置组 `Awaken`
     Awaken_LevelCap = 'level120'  # level120, level125
     Awaken_Favourite = False
+
+    # 配置组 `EventHard`
+    EventHard_StageFilter = 'C1 > C2 > C3 > D1 > D2 > D3'
+    EventHard_Fleets = 'C:\n- 1: [战列 武藏/安土, 航母 弗里茨·鲁梅/怨仇, 战列 安土/前卫, 重巡 莫斯科/德雷克, 驱逐 威廉·D·波特/北风, 轻巡 普利茅斯/虎]\n  2: [白皮航母 突击者, ~, ~, 白皮驱逐 卡辛/唐斯]\n- 1: [战列 武藏/安土, 航母 弗里茨·鲁梅/怨仇, 战列 安土/前卫, 重巡 莫斯科/德雷克, 驱逐 威廉·D·波特/北风, 轻巡 普利茅斯/虎]\n  2: [航母 企业业/约克城II, ~, ~, 驱逐 鞍山.改/拉菲II, 轻巡 海伦娜.改/Belfast, ~]\n- 1: [战列 武藏/安土, 航母 弗里茨·鲁梅/怨仇, 战列 安土/前卫, 重巡 莫斯科/德雷克, 驱逐 威廉·D·波特/北风, 轻巡 普利茅斯/虎]\n  2: [航母 约克城II/企业业, 维修 明石/女灶神, 航母 埃塞克斯.改/白龙, 轻巡 西雅图/天狼星, 驱逐 岛风兔兔/拉菲II, 轻巡 海伦娜.改/Belfast]\nD:\n- 1: [战列 武藏/安土, 航母 弗里茨·鲁梅/怨仇, 战列 安土/前卫, 重巡 莫斯科/德雷克, 驱逐 威廉·D·波特/北风, 轻巡 普利茅斯/虎]\n  2: [航母 企业业/约克城II, ~, ~, 轻巡 海伦娜.改/Belfast, 驱逐 鞍山.改/拉菲II, ~]\n- 1: [战列 武藏/安土, 航母 弗里茨·鲁梅/怨仇, 战列 安土/前卫, 重巡 莫斯科/德雷克, 驱逐 威廉·D·波特/北风, 轻巡 普利茅斯/虎]\n  2: [航母 约克城II/企业业, 维修 明石/女灶神, 航母 埃塞克斯.改/白龙, 轻巡 西雅图/天狼星, 驱逐 岛风兔兔/拉菲II, 轻巡 海伦娜.改/Belfast]'
 
     # 配置组 `EquipEnhance`
     EquipEnhance_FleetIndex = 1

@@ -60,6 +60,8 @@ rules:
   - {game: azurlane, key: "*.Campaign.UseAutoSearch", tier: free, reason: 自律寻敌会让全图清除失效、活动图永远卡一关（Andrew 2026-12-23）}
   - {game: azurlane, key: "*.Fleet.*", tier: free}
   - {game: azurlane, key: "*.Submarine.*", tier: free}
+  # 活动困难图自动配队：每期活动按槽位限制改配队和关卡
+  - {game: azurlane, key: "EventHard.EventHard.*", tier: free}
 
   # ---- 任务排期：花资源的任务要审批，普通刷图与日常可直接排 ----
   - {game: azurlane, task: "Gacha", tier: ask, reason: 建造消耗魔方和物资}
