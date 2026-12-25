@@ -30,11 +30,12 @@ def make_task(monkeypatch, results, cleared=()):
 
     task.config = SimpleNamespace(EventHard_Fleets=FLEETS, EventHard_StageFilter='C1 > C2', Campaign_Event='event',
                                   Scheduler_Enable=True, task_switched=lambda: False, task_stop=stop)
-    task.campaign = SimpleNamespace(combat_result=SimpleNamespace(defeated=False))
+    task.campaign = SimpleNamespace(combat_result=SimpleNamespace(defeated=False), combat_result_reset=lambda: None)
+    task.run_count = 0
     task.convert_stages = str.lower
     task._open_stage = lambda stage: stage in cleared
     task._open_fleet = lambda: None
-    task.hard_fleet_set = lambda fleets: log.append(fleets[1][0])
+    task.hard_fleet_set = lambda fleets: not log.append(fleets[1][0])
 
     def run(self, name, **kwargs):
         result = next(results)

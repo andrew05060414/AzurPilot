@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 SORTIE_TASKS = frozenset({
     'Main', 'Main2', 'Main3', 'Event', 'Event2', 'Event3', 'EventSp',
-    'EventA', 'EventB', 'EventC', 'EventD', 'WarArchives', 'Hard', 'Sos',
+    'EventA', 'EventB', 'EventC', 'EventD', 'EventHard', 'WarArchives', 'Hard', 'Sos',
     'GemsFarming', 'ThreeOilLowCost', 'Ambush11', 'Raid', 'RaidDaily',
     'RaidScuttle', 'Coalition', 'CoalitionSp', 'CoalitionScuttle',
     'Hospital', 'HospitalEvent', 'MaritimeEscort',

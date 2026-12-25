@@ -14,10 +14,9 @@ import re
 import yaml
 
 from module.base.button import Button
-from module.combat.assets import GET_ITEMS_1
 from module.config.config import TaskEnd
 from module.event.base import EventBase
-from module.exception import GameStuckError
+from module.exception import GameStuckError, ScriptEnd
 from module.logger import logger
 from module.map.assets import FLEET_1_CLEAR, FLEET_2_CLEAR, FLEET_PREPARATION, MAP_PREPARATION, MAP_PREPARATION_HARD
 from module.retire.assets import DOCK_CHECK
@@ -90,6 +89,9 @@ class HardFleet(Dock):
         Args:
             fleets (dict[int, list[str]]): 队号到六格配队
 
+        Returns:
+            bool: 是否每一格都放上了
+
         Pages:
             in: FLEET_PREPARATION
             out: FLEET_PREPARATION
@@ -104,6 +106,7 @@ class HardFleet(Dock):
                     button = Button(area=area, color=(), button=area, name=f'HARD_FLEET_{fleet}_{x}')
                     used.append(self._hard_slot_fill(button, text, used))
         logger.attr('困难图配队', used)
+        return all(used)
 
 
 class EventHard(HardFleet, EventBase):
@@ -133,6 +136,7 @@ class EventHard(HardFleet, EventBase):
         self.device.screenshot()
         self.campaign.ensure_campaign_ui(self.stage, mode='hard')
         self.ui_click(self.campaign.ENTRANCE, appear_button=BACK_ARROW, skip_first_screenshot=True,
+                      additional=self.campaign.handle_handover_conflict,
                       check_button=lambda: self.appear(MAP_PREPARATION, offset=(20, 20))
                       or self.appear(MAP_PREPARATION_HARD, offset=(20, 20)))
         for _ in self.loop():
@@ -152,12 +156,18 @@ class EventHard(HardFleet, EventBase):
 
     def run(self, *args, **kwargs):
         fleets = yaml.safe_load(self.config.EventHard_Fleets)
-        stages = [self.convert_stages(s.strip()) for s in self.config.EventHard_StageFilter.split('>')]
+        stages = [s.strip() for s in self.config.EventHard_StageFilter.split('>')]
         level = {}
         filled = None
-        for stage in stages:
-            chapter = re.match('[a-z]+', stage).group().upper()
-            cleared = self._open_stage(stage)
+        for name in stages:
+            chapter = re.match('[A-Z]+', name).group()
+            stage = self.convert_stages(name)
+            try:
+                cleared = self._open_stage(stage)
+            except ScriptEnd:
+                logger.info(f'[困难图] {name} 还没开放，明天再来')
+                self.config.task_delay(server_update=True)
+                self.config.task_stop()
             while not cleared:
                 index = level.setdefault(chapter, 0)
                 if index >= len(fleets[chapter]):
@@ -166,8 +176,12 @@ class EventHard(HardFleet, EventBase):
                     self.config.task_stop()
                 if filled != (chapter, index):
                     self._open_fleet()
-                    self.hard_fleet_set(fleets[chapter][index])
                     filled = (chapter, index)
+                    if not self.hard_fleet_set(fleets[chapter][index]):
+                        level[chapter] += 1
+                        cleared = self._open_stage(stage)
+                        continue
+                self.campaign.combat_result_reset()
                 try:
                     super().run(name=stage, folder=self.config.Campaign_Event, mode='hard', total=1)
                 except TaskEnd:
@@ -180,6 +194,8 @@ class EventHard(HardFleet, EventBase):
                     level[chapter] += 1
                 elif not cleared:
                     # 石油不够等原因没打成，不算这套队打不过
+                    if self.run_count:
+                        self.config.task_delay(success=False)
                     self.config.task_stop()
             logger.info(f'[困难图] {stage} 已打通')
             if self.config.task_switched():
