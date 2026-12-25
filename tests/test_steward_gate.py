@@ -122,7 +122,7 @@ class StewardGateTests(unittest.TestCase):
         body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
         accept = {'Accept': 'application/json, text/event-stream'}
         app = ProxyHeadersMiddleware(create_app(self.configs, None, manage_runtime=False))
-        client = TestClient(app, client=('127.0.0.1', 50000))
+        client = TestClient(app, base_url='https://pc.example.ts.net:18453', client=('127.0.0.1', 50000))
 
         def post(path='/steward/', client=client, **headers):
             return client.post(path, json=body, headers={**accept, **headers})
@@ -136,7 +136,11 @@ class StewardGateTests(unittest.TestCase):
             for forwarded in ('8.8.8.8', '100.119.56.5, 8.8.8.8', 'x'):
                 self.assertEqual(401, post(**{'X-Forwarded-For': forwarded}).status_code)
             self.assertEqual(401, post(**{'X-Forwarded-For': '100.119.56.5', 'Origin': 'https://example.com'}).status_code)
-            outside = TestClient(app, client=('192.168.1.5', 50000))
+            for faked in ({'Host': 'evil.com:25548'}, {'X-AzurPilot-Remote-Access': '1'}):
+                headers = {'X-Forwarded-For': '100.119.56.5', **faked}
+                self.assertEqual(401, post(**headers).status_code)
+                self.assertEqual(401, client.get('/steward/sse', headers=headers).status_code)
+            outside = TestClient(app, base_url='https://pc.example.ts.net', client=('192.168.1.5', 50000))
             self.assertEqual(401, post(client=outside, **{'X-Forwarded-For': '100.119.56.5'}).status_code)
             self.assertEqual(405, client.get('/steward/').status_code)
 
