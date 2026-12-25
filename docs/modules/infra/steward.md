@@ -112,7 +112,7 @@ tailscale serve --bg --https=18453 --set-path=/mcp/steward http://127.0.0.1:2554
 ## 8. 出事怎么查、怎么退
 
 - 先撤回：见第 6 节，不用停实例。
-- `log/steward/audit.jsonl`：每次写入、拒绝、审批、规划、一句话和撤回各一行，写入含修改前后的值。
+- `log/steward/audit.jsonl`：每次写入、拒绝、审批、规划、一句话和撤回各一行，写入含修改前后的值。`unstick` 是挂机卡住时模型看图救援的记录，见 [notify-llm-logger.md](notify-llm-logger.md) 的 VLM 页面恢复一节。
 - `config/steward/snapshots/`：每次写入前的完整实例配置。停掉实例后复制回 `config/<实例>.json` 即可恢复。
 - 已经花掉的物资、部件和拆掉的装备退不回来，所以它们放在 `ask` 或受底线约束。
 

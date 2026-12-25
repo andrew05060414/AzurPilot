@@ -40,7 +40,7 @@ module/
 │   ├── __init__.py       # 延迟导入转发，避免未用通知时加载 onepush
 │   └── notify.py         # handle_notify（OnePush）、notify_webui（本地端口）
 ├── llm.py                # analyze_exception：OpenAI 兼容错误分析
-├── vlm_recover.py        # 未知页面时让视觉模型在白名单内挑动作脱困（默认关闭）
+├── vlm_recover.py        # 未知页面或卡住时让视觉模型在白名单内挑动作脱困（默认关闭）
 ├── logger.py             # 全局 logger、Rich 处理器、hr/attr/error_context
 ├── logger.pyi            # logger 扩展方法的类型提示
 ├── server_status.py      # 游戏网关直连协议层（TCP 10018/10019 + 原始 HTTP）
@@ -62,9 +62,16 @@ module/
 
 - 白名单只有 `back` / `home` / `close` / `tap_blank` / `none`，没有确认、购买、开始类动作；模型回复先做 JSON 解析，动作名必须精确匹配。
 - 坐标先从缩略图（宽 640）换算回 1280×720，再要求落在各动作的安全区域内：`back` 左上角 (0,0,200,110)，`home` 右上角 (950,0,1280,110)，`close` 顶部条带或右侧上半列，`tap_blank` 顶部中间 (300,0,900,60)。`home` / `close` 不给坐标直接放弃，`back` / `tap_blank` 缺坐标用默认点。区域都避开屏幕中下部的确认按钮。
-- 开关关闭、未填 API Key、20 秒超时、解析失败、白名单外动作、坐标越界一律返回 none，不抛异常；返回 none 后立即交回原有流程（重启游戏）。
+- 开关关闭、未填 API Key、40 秒超时、解析失败、白名单外动作、坐标越界一律返回 none，不抛异常；返回 none 后立即交回原有流程（重启游戏）。
 - 限制：同一次故障最多 3 次请求；全局 10 分钟内最多 6 次。日志 `[VLM]` 记录模型给的理由。
 - 隐私与成本：开启后截图会发往用户配置的第三方服务，默认关闭；默认的 `Error_LlmModel` 不一定支持图片，需自行填 `Error_VlmModel`。
+
+同一个开关还管卡住救援（`unstick`）：`module/device/device.py` 判定卡住后，抛 `GameStuckError` 重启游戏之前先让模型看图。
+
+- 触发：等待超时、画面长时间不变，以及来回点同几个按钮（最近 40 次点击花了 90 秒以上、只涉及不超过 3 个按钮，地图滑动不算）。最后一种在开关关闭时只记日志。
+- 比页面恢复多两个动作：`cancel` 点弹窗里的取消类按钮，点之前用 OCR 确认写的是 `CANCEL_WORDS` 之一；`resume` 表示画面已经正常，直接交还脚本。`close` 另外允许居中弹窗右上角的 X。
+- 最多看 3 次图，每次先等 3 秒让弹窗动画放完。模型选 `none`、请求失败、限频或 OCR 对不上，就照旧重启游戏。`config/steward/STOP` 存在时不介入。
+- 每次介入写一行 `unstick` 到 `log/steward/audit.jsonl`，含卡住表现、最近点击、每步动作和理由、是否解决。
 
 ## 4. 核心入口
 
@@ -196,7 +203,7 @@ module/
 | `Alas.Error.LlmApiKey` | 文本 | 空 | OpenAI 兼容 API Key，缺失时仅告警不分析 |
 | `Alas.Error.LlmApiBase` | 文本 | `https://api.xiaomimimo.com/v1` | API 基地址，可指向任意 OpenAI 兼容服务 |
 | `Alas.Error.LlmModel` | 字符串 | `mimo-v2.5-pro` | 模型名 |
-| `Alas.Error.VlmRecover` | checkbox | false | 启用 VLM 页面恢复：`ui_get_current_page` 认不出页面、10 秒窗口到期时请求视觉模型，复用 `Error_LlmApiKey` / `Error_LlmApiBase` |
+| `Alas.Error.VlmRecover` | checkbox | false | 启用 VLM 页面恢复和卡住救援：认不出页面，或脚本卡住准备重启游戏之前，先请求视觉模型，复用 `Error_LlmApiKey` / `Error_LlmApiBase` |
 | `Alas.Error.VlmModel` | 字符串 | 空 | 视觉模型名，必须支持图片输入；为空则用 `Error_LlmModel` |
 | `Alas.Error.SaveError` / `SaveErrorRetentionDays` / `SaveErrorBackUpMethod` / `SaveErrorZipMethod` | checkbox / 数值 / 选项 | true / 30 / zip / zip | 错误现场保存；过期天数（0 = 不清理）、过期处理方式（delete/copy/zip）与压缩格式，备份落 `log/error/<实例>/bak/`；LLM 分析在保存流程最前执行 |
 | `Alas.Emulator.ServerName` | 选项 | `disabled` | 服务器检查目标；disabled 跳过检查 |

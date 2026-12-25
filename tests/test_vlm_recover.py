@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 
 from module import vlm_recover
-from module.vlm_recover import MAX_CALLS_PER_FAULT, VlmRecover, choose_action, parse_action
+from module.vlm_recover import MAX_CALLS_PER_FAULT, VlmRecover, choose_action, parse_action, unstick
 
 FIELD_SCREENSHOT = r'D:/模拟器/AzurPilot/log/error/alas/1794064941638/2026-11-07_10-21-46-095748.png'
 
@@ -21,6 +21,7 @@ def make_config(enabled=True, api_key='sk-test', vlm_model='', llm_model='llm-de
         Error_LlmModel=llm_model,
         Error_VlmModel=vlm_model,
         Emulator_ControlMethod='ADB',
+        config_name='alas',
     )
 
 
@@ -203,6 +204,57 @@ class TestVlmRecoverSession(VlmTestCase):
         self.assertEqual([True] * MAX_CALLS_PER_FAULT + [False] * 2, results)
         self.assertEqual(MAX_CALLS_PER_FAULT, client.chat.completions.create.call_count)
         self.assertFalse(session.available)
+
+
+class TestUnstick(VlmTestCase):
+    """卡住救援：弹窗点取消前要 OCR 核对，处理不了就返回 False 让调用方重启游戏。"""
+
+    def run_unstick(self, replies, ocr_text='取消', config=None):
+        factory, client = fake_openai()
+        client.chat.completions.create.side_effect = [
+            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))]) for text in replies]
+        device = SimpleNamespace(image=make_image(), config=config or make_config(), screenshot=Mock(), click=Mock())
+        ocr = SimpleNamespace(cnocr=SimpleNamespace(ocr=Mock(return_value=ocr_text)))
+        with patch('openai.OpenAI', factory), patch('module.vlm_recover.time.sleep'), \
+                patch('module.ocr.models.OCR_MODEL', ocr), patch('module.steward.audit.AuditLog') as audit:
+            result = unstick(device, '来回点同几个按钮', ['A', 'B'])
+        return result, device, client, audit.return_value.append
+
+    def test_cancel_popup_then_resume(self):
+        result, device, client, audit = self.run_unstick([reply('cancel', 245, 248), reply('resume')])
+        self.assertTrue(result)
+        device.click.assert_called_once()
+        self.assertEqual('VLM_CANCEL', str(device.click.call_args.args[0]))
+        prompt = client.chat.completions.create.call_args_list[0].kwargs['messages'][1]['content'][0]['text']
+        self.assertIn('A、B', prompt)
+        self.assertTrue(audit.call_args.kwargs['solved'])
+
+    def test_confirm_button_is_never_clicked(self):
+        result, device, _, audit = self.run_unstick([reply('cancel', 395, 248)], ocr_text='确定')
+        self.assertFalse(result)
+        device.click.assert_not_called()
+        self.assertFalse(audit.call_args.kwargs['solved'])
+
+    def test_none_leaves_it_to_restart(self):
+        result, device, client, _ = self.run_unstick([reply('none')])
+        self.assertFalse(result)
+        device.click.assert_not_called()
+        self.assertEqual(1, client.chat.completions.create.call_count)
+
+    def test_hands_back_after_limit(self):
+        result, device, _, _ = self.run_unstick([reply('back')] * MAX_CALLS_PER_FAULT)
+        self.assertTrue(result)
+        self.assertEqual(MAX_CALLS_PER_FAULT, device.click.call_count)
+
+    def test_disabled_does_nothing(self):
+        result, device, client, audit = self.run_unstick([], config=make_config(enabled=False))
+        self.assertFalse(result)
+        client.chat.completions.create.assert_not_called()
+        audit.assert_not_called()
+
+    def test_stuck_actions_not_allowed_in_page_recover(self):
+        for name in ('cancel', 'resume'):
+            self.assertEqual('none', parse_action(reply(name, 100, 100)).name)
 
 
 class TestUiIntegration(VlmTestCase):
