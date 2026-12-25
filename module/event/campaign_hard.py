@@ -18,7 +18,13 @@ from module.config.config import TaskEnd
 from module.event.base import EventBase
 from module.exception import GameStuckError, ScriptEnd
 from module.logger import logger
-from module.map.assets import FLEET_1_CLEAR, FLEET_2_CLEAR, FLEET_PREPARATION, MAP_PREPARATION, MAP_PREPARATION_HARD
+from module.map.assets import (
+    FLEET_1_CLEAR,
+    FLEET_2_CLEAR,
+    FLEET_PREPARATION,
+    MAP_PREPARATION,
+    MAP_PREPARATION_HARD,
+)
 from module.retire.assets import DOCK_CHECK
 from module.retire.dock import CARD_GRIDS, Dock
 from module.retire.scanner import FleetNameScanner
