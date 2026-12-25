@@ -228,7 +228,7 @@ class StewardTools(Tools):
     def screenshot(self, instance):
         """现截一张游戏画面，返回 (data URL, 截图时间)；模拟器没开时返回 (None, None)，只看状态也能办事。"""
         try:
-            raw = self._run_device_op('get_screenshot', instance, {})
+            raw = self._run_device_op('get_screenshot', instance, {'start_emulator': False})
         except (DeviceOperationError, ApiError):
             return None, None
         return f"data:image/jpeg;base64,{raw['image']}", raw['captured_at']

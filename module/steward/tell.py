@@ -49,7 +49,8 @@ class Teller:
             image, taken = self.tools.screenshot(goals.instance)
             request = {'said': said, 'goals': goals.goals, **game.request(everything=True), 'screen_at': taken,
                        'pending': [op.summary for op in self.steward.list_pending()]}
-            plan = (planner or game.planner()).plan(request, PROMPT, image, MODEL_SECONDS)
+            plan = (planner or game.planner()).plan(
+                request, PROMPT, image, timeout=MODEL_SECONDS, retries=0)
             actions = submit_all(game, plan.get('actions', []), dry_run)
             names = {item.get('path') or item['task']: item['name'] for item in request['settings'] + request['tasks']}
             for action in actions:
@@ -79,7 +80,7 @@ class Teller:
                 raise RuntimeError('没有可以撤回的修改')
             for operation_id in batch['operations']:
                 self.steward.decide_pending(operation_id, 'undo', approve=False)
-            applied = batch['applied'] + [change for item in records if item['event'] == 'approved'
+            applied = batch['applied'] + [change for item in self.steward.audit.records() if item['event'] == 'approved'
                                           and item['operation_id'] in batch['operations']
                                           for change in item['result'].get('changes', [])]
             instance = batch['instance']
@@ -94,10 +95,12 @@ class Teller:
                 else:
                     skipped.append(path)
             changes = [ConfigChange('azurlane', path, at_path(data, path), value) for path, value in values.items()]
+            game = AzurLaneGame(self.tools, instance)
+            switches = [name for name in switches if not game.unchanged(TaskChange('azurlane', name, None, None))]
             changes += [TaskChange('azurlane', name, None, None) for name in switches]
             if changes:
                 self.steward.execute('azurlane', instance, changes, None, dry_run=False)
-            if 'goals_before' in batch:
+            if 'goals_before' in batch and self.loop.goals().goals == batch['goals']:
                 self.loop.set_goals(goals=batch['goals_before'])
             restored = [*values, *switches]
             self.steward.audit.append('undone', actor='steward', instance=instance, target=batch['ts'],

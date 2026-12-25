@@ -15,7 +15,7 @@ class Model:
     def __init__(self, *actions, **plan):
         self.answer = {'say': '好', 'actions': list(actions), **plan}
 
-    def plan(self, request, prompt, image, timeout):
+    def plan(self, request, prompt, image, **options):
         self.request, self.image = request, image
         return self.answer
 
@@ -66,6 +66,31 @@ def test_undo_goes_back_one_sentence_at_a_time_and_keeps_later_edits(teller):
     teller.steward.submit('azurlane', INSTANCE, [_change(teller, 60000)])
     assert teller.undo()['skipped'] == [LIMIT]
     assert read(teller, LIMIT) == 60000
+
+
+def test_stop_is_previewed_only_and_undo_skips_an_instance_already_restarted(teller, monkeypatch):
+    calls, status = [], {'status': 'running'}
+    runtime = teller.tools.services()[1]
+
+    def switch(name, new):
+        def act(instance):
+            calls.append(name)
+            status['status'] = new
+            return dict(status)
+        return act
+
+    monkeypatch.setattr(runtime, 'overview', lambda instance: dict(status), raising=False)
+    monkeypatch.setattr(runtime, 'stop', switch('stop', 'stopped'), raising=False)
+    monkeypatch.setattr(runtime, 'start', switch('start', 'running'), raising=False)
+    stop = Model({'task': '@instance.stop'})
+
+    teller.tell('停掉挂机', dry_run=True, planner=stop)
+    assert calls == []
+    teller.tell('停掉挂机', planner=stop)
+    assert teller.undo()['restored'] == ['@instance.start'] and calls == ['stop', 'start']
+    teller.tell('停掉挂机', planner=stop)
+    status['status'] = 'running'
+    assert teller.undo()['restored'] == [] and calls == ['stop', 'start', 'stop']
 
 
 def _change(teller, value):

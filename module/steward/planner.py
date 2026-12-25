@@ -68,12 +68,12 @@ class LlmPlanner:
     def __init__(self, api_key: str, api_base: str, model: str):
         self.api_key, self.api_base, self.model = api_key, api_base, model
 
-    def plan(self, request, prompt=SYSTEM_PROMPT, image=None, timeout=120):
+    def plan(self, request, prompt=SYSTEM_PROMPT, image=None, timeout=120, retries=2):
         """image 是游戏画面的 data URL，给了就和文字一起发。"""
         from openai import OpenAI
         from module.llm import client_headers
 
-        client = OpenAI(api_key=self.api_key, base_url=self.api_base,
+        client = OpenAI(api_key=self.api_key, base_url=self.api_base, max_retries=retries,
                         default_headers=client_headers(self.api_base))
         content = json.dumps(request, ensure_ascii=False, default=str)
         if image:
