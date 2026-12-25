@@ -1,5 +1,6 @@
 """AI 管家专用的 MCP 工具集：只读工具加经网关判定的写工具，不含任何设备输入。"""
 from module.api.protocol import ApiError
+from module.mcp.device_contract import DeviceOperationError
 from module.mcp.registry import (ANY_JSON, INSTANCE, NEXT_STEP, REVISION, TOOL_BY_NAME, ToolSpec,
                                  input_schema, object_schema, output_schema)
 from module.mcp.tools import ToolResult, Tools, brief
@@ -7,6 +8,7 @@ from module.steward import ConfigChange, TaskChange
 from module.steward import gate
 from module.steward.audit import is_secret, redact_values
 from module.steward.planner import StewardLoop
+from module.steward.tell import Teller
 
 READ_TOOLS = ('azurpilot_list_instances', 'azurpilot_get_context', 'azurpilot_search_config',
               'azurpilot_get_config', 'azurpilot_get_logs',
@@ -72,6 +74,15 @@ LOOP_SPECS = (
     ToolSpec('azurpilot_steward_run_cycle', 'steward_run_cycle',
              '马上跑一轮规划：读目标和状态，给出调整并生成日报。dry_run=true 只预演不写入。' + GATE_NOTE,
              input_schema({'dry_run': {'type': 'boolean', 'default': True}}), MAA_OUTPUT, destructive=True),
+    ToolSpec('azurpilot_steward_tell', 'steward_tell',
+             '把 Andrew 的一句话原样交给管家，例如「今晚先别打主线，多跑点委托」「物资留到 8 万」「现在什么情况」。'
+             '管家看状态、设置和当前游戏画面，自己定出修改并执行。管碧蓝航线优先用它，不必自己找配置路径。' + GATE_NOTE,
+             input_schema({'said': {'type': 'string', 'minLength': 1, 'maxLength': 1000},
+                           'dry_run': {'type': 'boolean', 'default': False}}, ['said']),
+             MAA_OUTPUT, destructive=True),
+    ToolSpec('azurpilot_steward_undo', 'steward_undo',
+             '撤回最近一次「一句话」或一轮规划做的全部修改；连续调用会一次次往前撤。',
+             input_schema(), MAA_OUTPUT, destructive=True),
 )
 MAA_SPECS = (
     ToolSpec('azurpilot_maa_status', 'maa_status',
@@ -109,6 +120,7 @@ class StewardTools(Tools):
         self.steward = steward
         steward.azurlane_services = self.services
         self.loop = StewardLoop(self, steward)
+        self.teller = Teller(self.loop)
 
     def writes_locked(self):
         return False
@@ -212,6 +224,28 @@ class StewardTools(Tools):
             self.configs.path(arguments['instance'])
         goals = vars(self.loop.set_goals(**arguments))
         return ToolResult({'status': 'success', 'result': goals}, f"目标已更新，共 {len(goals['goals'])} 条")
+
+    def screenshot(self, instance):
+        """现截一张游戏画面，返回 (data URL, 截图时间)；模拟器没开时返回 (None, None)，只看状态也能办事。"""
+        try:
+            raw = self._run_device_op('get_screenshot', instance, {})
+        except (DeviceOperationError, ApiError):
+            return None, None
+        return f"data:image/jpeg;base64,{raw['image']}", raw['captured_at']
+
+    def tool_steward_tell(self, arguments):
+        return self.told(lambda: self.teller.tell(arguments['said'], arguments.get('dry_run', False)))
+
+    def tool_steward_undo(self, arguments):
+        return self.told(self.teller.undo)
+
+    @staticmethod
+    def told(action):
+        try:
+            result = action()
+        except RuntimeError as exc:
+            raise ApiError('CONFLICT', str(exc)) from exc
+        return ToolResult({'status': 'success', 'result': result}, result['text'])
 
     def tool_steward_run_cycle(self, arguments):
         try:

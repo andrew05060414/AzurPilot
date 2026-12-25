@@ -57,6 +57,9 @@ class _LazyMcpMount:
         if mcp_auth.steward_token():
             await asyncio.to_thread(self._load)
 
+    async def steward_tools(self):
+        return (self._app or await asyncio.to_thread(self._load)).state.steward_tools
+
     async def __call__(self, scope, receive, send):
         app = self._app
         if app is None and not self._closed:
@@ -373,6 +376,8 @@ def create_app(*, root: Path = ROOT, password=None, manage_runtime=True, mount_m
         routes.append(_McpRootMount('/mcp', mcp_app))
         from module.steward.maa import routes as maa_routes
         routes.extend(maa_routes)
+        from module.steward.tell import routes as tell_routes
+        routes.extend(tell_routes(mcp_app.steward_tools))
     if State.frontend_dev:
         from module.api.frontend_dev import FrontendDevProxy
         routes.append(Mount('/', FrontendDevProxy()))

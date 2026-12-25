@@ -63,19 +63,24 @@ class AuditLog:
                 file.write(line + '\n')
         return record
 
-    def count_today(self, events: set[str], actor: str) -> int:
-        """统计本地今天某个发起者的指定事件数，用于每日写入上限。"""
+    def records(self) -> list[dict]:
+        """全部事件，旧的在前；写坏的行跳过。"""
         if not self.path.is_file():
-            return 0
-        today = datetime.now().astimezone().date()
-        count = 0
+            return []
+        records = []
         with self.lock, self.path.open(encoding='utf-8') as file:
             for line in file:
                 try:
                     record = json.loads(line)
-                    day = datetime.fromisoformat(record['ts']).astimezone().date()
+                    datetime.fromisoformat(record['ts'])
                 except (ValueError, KeyError):
                     continue
-                if day == today and record.get('event') in events and record.get('actor') == actor:
-                    count += 1
-        return count
+                records.append(record)
+        return records
+
+    def count_today(self, events: set[str], actor: str) -> int:
+        """统计本地今天某个发起者的指定事件数，用于每日写入上限。"""
+        today = datetime.now().astimezone().date()
+        return sum(record.get('event') in events and record.get('actor') == actor
+                   and datetime.fromisoformat(record['ts']).astimezone().date() == today
+                   for record in self.records())
