@@ -20,6 +20,7 @@ from mcp.types import CallToolResult, Tool
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import RedirectResponse
 
 from module.mcp.lifecycle import lifespan
 from module.mcp.steward import StewardTools
@@ -366,7 +367,10 @@ class StewardBackground:
 
 
 def create_steward_app(tools):
-    """管家专用 MCP 端点：独立令牌、独立传输与会话，工具集见 module.mcp.steward。"""
+    """管家专用 MCP 端点：独立令牌、独立传输与会话，工具集见 module.mcp.steward。
+
+    ``/steward/`` 是 Streamable HTTP，``/steward/sse`` 是旧的 SSE。Andrew 的 Tailscale 里的设备不用令牌。
+    """
     server = Server("AzurPilot-Steward")
     transport = SseServerTransport("/messages")
     sessions = set()
@@ -382,11 +386,13 @@ def create_steward_app(tools):
     async def application(scope, receive, send):
         if scope["type"] != "http":
             return
-        route = mcp_auth.route_of(scope.get("path", ""))
-        if route not in ("/sse", "/messages"):
+        path = scope.get("path", "")
+        streamable = path.endswith("/steward/")
+        route = mcp_auth.route_of(path)
+        if not streamable and route not in ("/sse", "/messages"):
             await _send_not_found(send)
             return
-        if scope.get("method") != mcp_auth.ROUTE_METHODS[route]:
+        if scope.get("method") != ("POST" if streamable else mcp_auth.ROUTE_METHODS[route]):
             await _send_denied(scope, send, 405, STEWARD_DENIED)
             return
         token = mcp_auth.steward_token()
@@ -400,7 +406,15 @@ def create_steward_app(tools):
         if not authorized and route == "/messages":
             authorized = mcp_auth.extract_session_id(query_string) in sessions
         if not authorized:
+            authorized = mcp_auth.from_tailnet(scope.get("headers"), (scope.get("client") or (None,))[0])
+        if not authorized:
             await _send_denied(scope, send, 401, STEWARD_DENIED)
+            return
+        if streamable:
+            # 无会话，一次请求一个管理器，不用跟着应用启动和关闭
+            manager = StreamableHTTPSessionManager(app=server, json_response=True, stateless=True)
+            async with manager.run():
+                await manager.handle_request(scope, receive, send)
             return
         if route == "/messages":
             await transport.handle_post_message(scope, receive, send)
@@ -482,6 +496,8 @@ def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False)
     application.state.tools = tools
     if not legacy:
         steward_tools = StewardTools(tools)
+        application.add_route("/steward", lambda request: RedirectResponse(request.url.path + "/", 307),
+                              methods=["GET", "POST"])
         application.mount("/steward", create_steward_app(steward_tools))
         application.state.steward_tools = steward_tools
         application.state.steward_background = StewardBackground(steward_tools.loop)

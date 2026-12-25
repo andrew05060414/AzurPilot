@@ -312,6 +312,22 @@ def is_loopback(host) -> bool:
     return (mapped or address).is_loopback
 
 
+#: Tailscale 分给设备的地址段
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def from_tailnet(headers, client_host) -> bool:
+    """请求是不是从 Andrew 的 Tailscale 里来的。
+
+    ``tailscale serve`` 转发时写上那台设备的地址，uvicorn 只信本机转发来的 X-Forwarded-For，
+    并把最后一跳换成 client；从公网隧道进来的，最后一跳是公网地址。
+    """
+    try:
+        return ipaddress.ip_address(str(client_host)) in TAILNET and local_origin(headers)
+    except ValueError:
+        return False
+
+
 def local_origin(headers) -> bool:
     """没有 Origin（非浏览器客户端）或 Origin 是本机页面时放行；``null`` 与外站一律拒绝。"""
     for name, value in headers or ():

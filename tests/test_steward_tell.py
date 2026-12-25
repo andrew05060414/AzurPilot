@@ -64,7 +64,8 @@ def test_undo_goes_back_one_sentence_at_a_time_and_keeps_later_edits(teller):
     teller.undo()
     assert read(teller, LIMIT) == 50000
     teller.steward.submit('azurlane', INSTANCE, [_change(teller, 60000)])
-    assert teller.undo()['skipped'] == [LIMIT]
+    undone = teller.undo()
+    assert undone['skipped'] == [LIMIT] and '·' in undone['text'] and LIMIT not in undone['text']
     assert read(teller, LIMIT) == 60000
 
 

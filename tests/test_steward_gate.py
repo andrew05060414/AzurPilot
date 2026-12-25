@@ -112,6 +112,34 @@ class StewardGateTests(unittest.TestCase):
         self.assertEqual(404, client.get('/').status_code)
         self.assertEqual(404, client.post('/').status_code)
 
+    def test_tailnet_devices_use_streamable_http_without_token(self):
+        import os
+        from unittest.mock import patch
+        from starlette.testclient import TestClient
+        from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+        from module.mcp.server_sse import create_app
+
+        body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}
+        accept = {'Accept': 'application/json, text/event-stream'}
+        app = ProxyHeadersMiddleware(create_app(self.configs, None, manage_runtime=False))
+        client = TestClient(app, client=('127.0.0.1', 50000))
+
+        def post(path='/steward/', client=client, **headers):
+            return client.post(path, json=body, headers={**accept, **headers})
+
+        with patch.dict(os.environ, {'AZURPILOT_STEWARD_TOKEN': 'token'}):
+            for path in ('/steward', '/steward/'):
+                names = [tool['name'] for tool in post(path, **{'X-Forwarded-For': '100.119.56.5'}).json()['result']['tools']]
+                self.assertIn('azurpilot_steward_tell', names)
+            self.assertEqual(200, post(Authorization='Bearer token').status_code)
+            self.assertEqual(401, post().status_code)
+            for forwarded in ('8.8.8.8', '100.119.56.5, 8.8.8.8', 'x'):
+                self.assertEqual(401, post(**{'X-Forwarded-For': forwarded}).status_code)
+            self.assertEqual(401, post(**{'X-Forwarded-For': '100.119.56.5', 'Origin': 'https://example.com'}).status_code)
+            outside = TestClient(app, client=('192.168.1.5', 50000))
+            self.assertEqual(401, post(client=outside, **{'X-Forwarded-For': '100.119.56.5'}).status_code)
+            self.assertEqual(405, client.get('/steward/').status_code)
+
 
 if __name__ == '__main__':
     unittest.main()
