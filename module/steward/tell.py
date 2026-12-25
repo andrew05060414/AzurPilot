@@ -84,7 +84,8 @@ class Teller:
                                           and item['operation_id'] in batch['operations']
                                           for change in item['result'].get('changes', [])]
             instance = batch['instance']
-            data, _ = self.tools.services()[0].read(instance)
+            configs = self.tools.services()[0]
+            data, _ = configs.read(instance)
             values, switches, skipped = {}, [], []
             for item in reversed(applied):
                 path = item['path']
@@ -108,7 +109,9 @@ class Teller:
         what = f"「{batch['said']}」" if 'said' in batch else '上一轮规划'
         text = f'{what}已撤回，改回 {len(restored)} 项'
         if skipped:
-            text += f"；{'、'.join(skipped)} 后来又变过，没动"
+            names = [f"{configs.translate(f'Task.{task}.name')}·{configs.translate(f'{group}.{name}.name')}"
+                     for task, group, name in (path.split('.') for path in skipped)]
+            text += f"；{'、'.join(names)} 后来又变过，没动"
         return {'restored': restored, 'skipped': skipped, 'text': text}
 
     def check_stop(self):

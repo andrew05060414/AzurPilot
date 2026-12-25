@@ -21,7 +21,7 @@ import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
 
-from module.runtime.password_utils import is_webui_password_set
+from module.runtime.password_utils import REMOTE_ACCESS_HEADER, host_name, is_webui_password_set
 
 #: 允许通过查询参数传递凭据的参数名，按优先级排列
 QUERY_KEY_NAMES = ("key", "api_key", "token")
@@ -310,6 +310,25 @@ def is_loopback(host) -> bool:
         return False
     mapped = getattr(address, "ipv4_mapped", None)
     return (mapped or address).is_loopback
+
+
+#: Tailscale 分给设备的地址段
+TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def from_tailnet(headers, client_host) -> bool:
+    """请求是不是从 Andrew 的 Tailscale 里来的。
+
+    ``tailscale serve`` 转发时写上那台设备的地址，uvicorn 把它换成 client。光看地址不够：
+    借 DNS 重绑定打到本机的网页、经远程访问隧道进来的访客都能自己写 X-Forwarded-For，
+    所以还要求访问的是 ``*.ts.net``，并且没有隧道标记。
+    """
+    values = {bytes(name).decode("latin-1").lower(): _decode_header_value(value) for name, value in headers or ()}
+    try:
+        return (ipaddress.ip_address(str(client_host)) in TAILNET and local_origin(headers)
+                and host_name(values.get("host")).endswith(".ts.net") and REMOTE_ACCESS_HEADER not in values)
+    except ValueError:
+        return False
 
 
 def local_origin(headers) -> bool:

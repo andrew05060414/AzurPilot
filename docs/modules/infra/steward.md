@@ -84,8 +84,14 @@ goals:
 
 | 入口 | 给谁用 |
 | --- | --- |
-| 管家 MCP 的 `azurpilot_steward_tell`、`azurpilot_steward_undo` | 能连上 MCP 的 AI |
+| 管家 MCP 的 `azurpilot_steward_tell`、`azurpilot_steward_undo` | 能连上 MCP 的 AI，接法见下 |
 | `POST /steward/tell`（`{"said": "…", "dry_run": false}`）、`POST /steward/undo`、`GET /steward/pending`、`POST /steward/decide`（`{"operation_id", "approve", "approver"}`） | 同一台电脑上的程序，非本机直连返回 403 |
+
+管家 MCP 有两种接法：`/mcp/steward/`（Streamable HTTP，新客户端用这个）和 `/mcp/steward/sse`（旧的 SSE）。要带管家令牌；从 Andrew 的 Tailscale 里经 `tailscale serve` 进来的不用。只映射这一个路径，WebUI 和批准审批的 `/steward/*` 不会跟着出去：
+
+```powershell
+tailscale serve --bg --https=18453 --set-path=/mcp/steward http://127.0.0.1:25548/mcp/steward
+```
 
 撤回以「一句话」或「一轮规划」为单位，连续撤会一次次往前。只改回当前值还等于当时改成的那个值的设置；之后又变过的（任务跑完自己改了下次时间，或者手动改过）保持现状并在返回里列出。那句话留下的、还没批的审批单一起作废。
 
