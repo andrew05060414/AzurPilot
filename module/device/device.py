@@ -5,6 +5,7 @@
 # 负责整合截图、点击、输入功能，并由于内置了防卡死检测和点击频率控制，能有效提高脚本自动化运行的稳定性。
 import collections
 import re
+import time
 from contextlib import contextmanager
 
 import cv2
@@ -66,6 +67,7 @@ class Device(Screenshot, Control, AppControl, Input):
     _screen_size_checked = False
     detect_record = set()
     click_record = collections.deque(maxlen=50)
+    loop_record = collections.deque(maxlen=40)
     stuck_timer = Timer(60, count=60).start()
     stuck_timer_long = Timer(195, count=195).start()
     stuck_long_wait_list = ['BATTLE_STATUS_S', 'PAUSE', 'LOGIN_CHECK', 'TEMPLATE_MANJUU']
@@ -84,6 +86,7 @@ class Device(Screenshot, Control, AppControl, Input):
         # 初始化模拟器管理平台
         self._platform = None
         self.click_record = collections.deque(maxlen=50)
+        self.loop_record = collections.deque(maxlen=40)
 
         for trial in range(4):
             try:
@@ -415,6 +418,7 @@ class Device(Screenshot, Control, AppControl, Input):
             截图图像，numpy 数组格式。
         """
         self.stuck_record_check()
+        self.click_loop_check()
 
         try:
             super().screenshot()
@@ -537,6 +541,8 @@ class Device(Screenshot, Control, AppControl, Input):
                 logger.warning(f'[设备-卡死] 截图超过 {self._stuck_image_timer.limit}s 未变化')
                 self.stuck_record_clear()
                 if self.app_is_running():
+                    if self.unstick('画面很久没有变化'):
+                        return
                     raise GameStuckError('[设备-卡死] 截图未变化')
                 else:
                     raise GameNotRunningError('[设备-卡死] 游戏已退出')
@@ -567,9 +573,38 @@ class Device(Screenshot, Control, AppControl, Input):
         self.stuck_record_clear()
 
         if self.app_is_running():
+            if self.unstick('等了很久没等到想要的画面'):
+                return False
             raise GameStuckError('[设备-卡死] 等待时间过长')
         else:
             raise GameNotRunningError('[设备-卡死] 游戏已退出')
+
+    def unstick(self, reason):
+        """卡住时先让视觉模型看图脱困，返回 True 表示脚本可以接着跑。"""
+        from module.vlm_recover import unstick
+        clicks = list(self.click_record)[-12:]
+        self.click_record_clear()
+        return unstick(self, reason, clicks)
+
+    def click_loop_check(self):
+        """检测来回点同几个按钮却没有进展：40 次点击花了 90 秒以上，只涉及不超过 3 个按钮。
+
+        放在截图前而不是点击前，否则救援之后那次没落下的点击会打在已经变了的画面上。
+
+        Raises:
+            GameStuckError: 开启了 Error_VlmRecover 但模型没能脱困。
+        """
+        record = self.loop_record
+        if len(record) < record.maxlen or record[-1][0] - record[0][0] < 90:
+            return
+        names = {name for _, name in record}
+        if len(names) > 3 or any(name.startswith('MAP_SWIPE_') for name in names):
+            return
+        logger.warning(f'[设备-点击] 来回点击没有进展: {sorted(names)}')
+        record.clear()
+        # 关着的时候只记日志，不改变原来的行为
+        if self.config.Error_VlmRecover and not self.unstick('来回点同几个按钮，没有进展'):
+            raise GameStuckError('[设备-点击] 来回点击没有进展')
 
     def handle_control_check(self, button):
         """控制前置检查，重置卡死记录并检测点击频率是否异常。
@@ -589,10 +624,12 @@ class Device(Screenshot, Control, AppControl, Input):
             button: 按钮实例或操作标识。
         """
         self.click_record.append(str(button))
+        self.loop_record.append((time.monotonic(), str(button)))
 
     def click_record_clear(self):
         """清空最近点击记录队列。"""
         self.click_record.clear()
+        self.loop_record.clear()
 
     def click_record_remove(self, button):
         """从点击记录中移除指定按钮的所有记录。
@@ -649,6 +686,7 @@ class Device(Screenshot, Control, AppControl, Input):
 
         self.click_record_check = empty_function
         self.stuck_record_check = empty_function
+        self.click_loop_check = empty_function
 
     def app_start(self):
         """启动游戏应用。
