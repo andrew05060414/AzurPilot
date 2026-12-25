@@ -997,7 +997,7 @@ def post(f: dict[str, Any], dry_run: bool, state_dir: Path) -> None:
         desc.write_text(body, encoding="utf-8")
         r = subprocess.run([cli, "issue", "create", "--title", f["title"], "--description-file", str(desc),
                             "--allow-external-file", "--assignee", "领航员-TB", "--output", "json"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
                            text=True, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
@@ -1010,6 +1010,14 @@ def post(f: dict[str, Any], dry_run: bool, state_dir: Path) -> None:
             return
         raise PatrolCommandError(f"multica issue create exit {r.returncode}" + (f": {reason}" if reason else ""))
     log(f"已建票 {f['fingerprint']} {f['title']}")
+    # 巡检用的是 Andrew 的登录，平台会把他当建票人订阅；票归 TB，别让它的进展进他收件箱（PX-827）。
+    # 退订失败只记一笔：票已经建好，不能让本轮当失败重试。
+    try:
+        subprocess.run([cli, "issue", "subscriber", "remove", json.loads(r.stdout)["id"]],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
+        log(f"退订建票人失败 {f['fingerprint']} {type(e).__name__}")
 
 
 # ---------------------------------------------------------------- main

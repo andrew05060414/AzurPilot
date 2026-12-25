@@ -1055,9 +1055,13 @@ class PatrolTest(unittest.TestCase):
         def __init__(self, fail_with=None):
             self.active = {}
             self.calls = []
+            self.unsubscribed = []
             self.fail_with = fail_with
 
         def run(self, cmd, **kwargs):
+            if cmd[1:4] == ["issue", "subscriber", "remove"]:
+                self.unsubscribed.append(cmd[4:])
+                return patrol.subprocess.CompletedProcess(cmd, 0)
             title = cmd[cmd.index("--title") + 1]
             self.calls.append(title)
             if self.fail_with:
@@ -1067,7 +1071,8 @@ class PatrolTest(unittest.TestCase):
                     f"Error: Active duplicate issue exists: {self.active[title]} {title} (status: todo). "
                     "Set allow_duplicate=true or use --allow-duplicate to create another.\n"))
             self.active[title] = f"PX-{9000 + len(self.active)}"
-            return patrol.subprocess.CompletedProcess(cmd, 0, stdout=None, stderr="")
+            return patrol.subprocess.CompletedProcess(
+                cmd, 0, stdout=json.dumps({"id": f"id-{self.active[title]}"}), stderr="")
 
     def _maa_round(self, root, server, errors, now):
         stamp = (now - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M")
@@ -1097,6 +1102,13 @@ class PatrolTest(unittest.TestCase):
             self.assertEqual(self._maa_round(root, server, errors, later), 0)
             self.assertEqual(len(server.calls), 3)
             self.assertNotIn("ERROR", (root / "patrol.log").read_text(encoding="utf-8"))
+
+    def test_new_ticket_unsubscribes_its_creator(self):
+        # PX-827：巡检票不该因为借用 Andrew 的登录就把后续进展推进他收件箱
+        with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
+            root, server = Path(directory), self.FakeServer()
+            self.assertEqual(self._maa_round(root, server, ["read timeout"], NOW), 0)
+            self.assertEqual(server.unsubscribed, [["id-PX-9000"]])
 
     def test_new_maa_err_group_posts_while_older_group_ticket_open(self):
         with TemporaryDirectory() as directory, patch.object(patrol, "LOG_PATH", Path(directory) / "patrol.log"):
