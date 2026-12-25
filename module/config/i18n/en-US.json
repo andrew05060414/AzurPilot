@@ -146,6 +146,10 @@
       "name": "Daily Map D",
       "help": ""
     },
+    "EventHard": {
+      "name": "Clear Hard Event Maps",
+      "help": "Fill hard-map fleets automatically, clear each map once, then turn off"
+    },
     "EventSp": {
       "name": "Daily Map SP",
       "help": ""
@@ -3280,6 +3284,20 @@
     "Favourite": {
       "name": "Only awaken favorited ships",
       "help": ""
+    }
+  },
+  "EventHard": {
+    "_info": {
+      "name": "Clear Hard Maps",
+      "help": ""
+    },
+    "StageFilter": {
+      "name": "Stages",
+      "help": "Played in order, cleared stages are skipped"
+    },
+    "Fleets": {
+      "name": "Fleets",
+      "help": "Per chapter, a list of teams from cheap to strong; a defeat moves on to the next one. Six slots per fleet, back row then front row, left to right. A slot is \"type name/alternative\" as in the default value, ~ leaves it empty. Fleet 1 supports, fleet 2 fights every battle"
     }
   },
   "EquipEnhance": {

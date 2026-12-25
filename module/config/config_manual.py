@@ -58,7 +58,7 @@ class ManualConfig:
     > OpsiScheduling
     > OpsiAbyssal > OpsiStronghold > OpsiObscure > OpsiArchive
     > Daily > LimitChallenge > Hard > OpsiAshBeacon > OpsiMonthBoss
-    > Sos > EventSp > EventA > EventB > EventC > EventD
+    > Sos > EventSp > EventA > EventB > EventC > EventD > EventHard
     > RaidDaily > CoalitionSp > WarArchives > MaritimeEscort
     > IslandJuuEatery > IslandJuuCoffee > IslandGrill > IslandTeahouse > IslandRestaurant
     > IslandFarm > IslandRancher > IslandMineForest > IslandDailyGather > IslandManufacture

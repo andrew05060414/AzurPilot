@@ -209,6 +209,16 @@ EventDaily:
       - Emotion
       - HpControl
       - EnemyPriority
+    EventHard:
+      - Scheduler
+      - EventHard
+      - Campaign
+      - StopCondition
+      - Fleet
+      - Submarine
+      - Emotion
+      - HpControl
+      - EnemyPriority
     EventSp:
       - Scheduler
       - Campaign
