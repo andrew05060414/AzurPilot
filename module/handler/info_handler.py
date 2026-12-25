@@ -1067,25 +1067,21 @@ class InfoHandler(ModuleBase):
         self.ensure_no_story()
         return True
 
+    def game_tips_appear(self, interval=0):
+        """游戏提示弹窗是否出现。"""
+        return any(self.appear(button, offset=(20, 20), interval=interval) and self.image_color_count(
+            button.button, color=(40, 40, 40), threshold=15, count=50)
+            for button in (GAME_TIPS, GAME_TIPS3, GAME_TIPS4))
+
     def handle_game_tips(self):
         """处理游戏提示弹窗。
 
         Returns:
             bool: 是否处理了游戏提示。
         """
-        if self.appear(GAME_TIPS, offset=(20, 20), interval=2) and self.image_color_count(
-                GAME_TIPS.button, color=(40, 40, 40), threshold=15, count=50):
+        if self.game_tips_appear(interval=2):
             self.device.click(GAME_TIPS)
             return True
-        if self.appear(GAME_TIPS3, offset=(20, 20), interval=2) and self.image_color_count(
-                GAME_TIPS3.button, color=(40, 40, 40), threshold=15, count=50):
-            self.device.click(GAME_TIPS)
-            return True
-        if self.appear(GAME_TIPS4, offset=(20, 20), interval=2) and self.image_color_count(
-                GAME_TIPS4.button, color=(40, 40, 40), threshold=15, count=50):
-            self.device.click(GAME_TIPS)
-            return True
-
         return False
 
     def manjuu_count(self):
