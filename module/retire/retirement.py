@@ -556,6 +556,11 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
         # 但「船坞已满」弹窗不是游戏提示：若被 handle_game_tips() 抢先点掉，
         # 弹窗消失而退役流程不会执行，船坞仍然满着，于是反复弹出
         dock_full = self.retirement_appear()
+        if not dock_full and self.game_tips_appear():
+            # 弹窗渐入时只看得到变暗的背景，也会被当成游戏提示，等它画完再判断
+            self.device.sleep(0.5)
+            self.device.screenshot()
+            dock_full = self.retirement_appear()
         if dock_full and self.__dict__.get('_multiple_sorties_requested', 0):
             self._multiple_sorties_dock_interrupted = True
         if not dock_full:
