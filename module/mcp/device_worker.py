@@ -473,7 +473,7 @@ def perform(operation, instance, params=None):
         device = Device(AzurLaneConfig(instance), auto_start_emulator=False, initialize_runtime=False)
         return diagnose(device, params, instance=instance)
 
-    device = Device(AzurLaneConfig(instance))
+    device = Device(AzurLaneConfig(instance), auto_start_emulator=params.get('start_emulator', True))
     if operation == 'restart_emulator':
         device.emulator_stop()
         # 保留上游平台退出缓冲；整个步骤受父进程硬超时约束。

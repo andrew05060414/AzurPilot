@@ -270,7 +270,7 @@ class Steward:
             result['revision'] = after['revision']
             result['changes'] = [{'path': item.path, 'before': at_path(before, item.path),
                                   'after': at_path(after['values'], item.path)} for item in patch]
-        for action in actions:
+        for action in [] if dry_run else actions:
             overview = runtime.start(instance) if action == 'start' else runtime.stop(instance)
             result['instance_status'] = overview['status']
         return result

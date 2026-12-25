@@ -19,7 +19,7 @@ from typing import Protocol
 import yaml
 
 from module.steward import ConfigChange, TaskChange
-from module.steward.gate import Steward
+from module.steward.gate import INSTANCE_ACTIONS, Steward
 
 logger = logging.getLogger('azurpilot-steward')
 
@@ -68,15 +68,19 @@ class LlmPlanner:
     def __init__(self, api_key: str, api_base: str, model: str):
         self.api_key, self.api_base, self.model = api_key, api_base, model
 
-    def plan(self, request):
+    def plan(self, request, prompt=SYSTEM_PROMPT, image=None, timeout=120, retries=2):
+        """image 是游戏画面的 data URL，给了就和文字一起发。"""
         from openai import OpenAI
         from module.llm import client_headers
 
-        client = OpenAI(api_key=self.api_key, base_url=self.api_base,
+        client = OpenAI(api_key=self.api_key, base_url=self.api_base, max_retries=retries,
                         default_headers=client_headers(self.api_base))
-        response = client.chat.completions.create(model=self.model, timeout=120, messages=[
-            {'role': 'system', 'content': SYSTEM_PROMPT},
-            {'role': 'user', 'content': json.dumps(request, ensure_ascii=False, default=str)},
+        content = json.dumps(request, ensure_ascii=False, default=str)
+        if image:
+            content = [{'type': 'text', 'text': content}, {'type': 'image_url', 'image_url': {'url': image}}]
+        response = client.chat.completions.create(model=self.model, timeout=timeout, messages=[
+            {'role': 'system', 'content': prompt},
+            {'role': 'user', 'content': content},
         ])
         return parse_plan(response.choices[0].message.content)
 
@@ -103,11 +107,12 @@ class AzurLaneGame:
         error = data['Alas']['Error']
         return LlmPlanner(error['LlmApiKey'], error['LlmApiBase'], error['LlmModel'])
 
-    def request(self):
+    def request(self, everything=False):
+        """规划器看到的状态和可调项；everything 时连停用任务和编队等细项也列出来。"""
         configs, _ = self.tools.services()
         context = self.tools.tool_get_context({'instance': self.instance}).payload
         data, _ = configs.read(self.instance)
-        decide = self.tools.steward.decide
+        decide, label = self.tools.steward.decide, configs.translate
         tasks, settings = [], []
         for task, groups in configs.args.items():
             values = data.get(task, {})
@@ -115,16 +120,18 @@ class AzurLaneGame:
             if enabled is not None:
                 tier = decide(TaskChange('azurlane', task, not enabled, None)).tier
                 if tier != 'deny':
-                    tasks.append({'task': task, 'enabled': enabled, 'tier': tier})
-            if enabled is False:
+                    tasks.append({'task': task, 'name': label(f'Task.{task}.name'), 'enabled': enabled, 'tier': tier})
+            if enabled is False and not everything:
                 continue
-            for group in PLAN_GROUPS:
+            for group in groups if everything else PLAN_GROUPS:
+                if group == 'Scheduler':
+                    continue
                 for name, arg in groups.get(group, {}).items():
                     path, value = f'{task}.{group}.{name}', values.get(group, {}).get(name)
                     tier = decide(ConfigChange('azurlane', path, value, value)).tier
                     if tier == 'deny' or arg.get('display') == 'hide':
                         continue
-                    setting = {'path': path, 'value': value, 'tier': tier}
+                    setting = {'path': path, 'name': label(f'{group}.{name}.name'), 'value': value, 'tier': tier}
                     if arg.get('option') and len(arg['option']) <= 12:
                         setting['options'] = arg['option']
                     settings.append(setting)
@@ -143,9 +150,44 @@ class AzurLaneGame:
                 return {'status': 'unchanged', 'detail': '已经是这个值'}
             change = ConfigChange('azurlane', action['path'], old, action.get('value'))
         else:
-            change = TaskChange('azurlane', action['task'], action['enabled'], None)
+            change = TaskChange('azurlane', action['task'], action.get('enabled'), action.get('next_run'))
+            if self.unchanged(change):
+                return {'status': 'unchanged', 'detail': '已经是这个状态'}
         result = self.tools.gated(self.instance, [change], dry_run=dry_run)
-        return {'status': 'preview' if dry_run else result.payload['status'], 'detail': result.summary}
+        outcome = {'status': 'preview' if dry_run else result.payload['status'], 'detail': result.summary}
+        if outcome['status'] == 'success':
+            outcome['applied'] = result.payload.get('changes') or [{'path': change.task}]
+        if outcome['status'] == 'pending':
+            outcome['operation_id'] = result.payload['operation_id']
+        return outcome
+
+    def unchanged(self, change: TaskChange) -> bool:
+        configs, runtime = self.tools.services()
+        if change.task in INSTANCE_ACTIONS:
+            running = runtime.overview(self.instance)['status'] == 'running'
+            return running == (INSTANCE_ACTIONS[change.task] == 'start')
+        scheduler = configs.read(self.instance)[0].get(change.task, {}).get('Scheduler', {})
+        return change.enable in (None, scheduler.get('Enable')) and change.next_run in (None, scheduler.get('NextRun'))
+
+
+def submit_all(game: Game, actions: list[dict], dry_run: bool) -> list[dict]:
+    """逐条提交；单条被策略拒绝或写错路径不影响其余调整，原因留在 detail 里。"""
+    results = []
+    for action in actions[:MAX_ACTIONS]:
+        try:
+            outcome = game.submit(action, dry_run)
+        except Exception as error:
+            outcome = {'status': 'rejected', 'detail': getattr(error, 'message', None) or str(error)}
+        results.append({**action, **outcome})
+    return results
+
+
+def action_log(actions: list[dict]) -> dict:
+    """写进审计的字段；applied 和 operations 是撤回的依据。"""
+    return {'actions': [{'target': item.get('path') or item.get('task'), 'status': item['status']}
+                        for item in actions],
+            'applied': [change for item in actions for change in item.get('applied', [])],
+            'operations': [item['operation_id'] for item in actions if 'operation_id' in item]}
 
 
 class StewardLoop:
@@ -183,19 +225,11 @@ class StewardLoop:
             request = {'goals': goals.goals, **game.request(),
                        'pending': [op.summary for op in self.steward.list_pending()]}
             plan = (planner or game.planner()).plan(request)
-            actions = []
-            for action in plan.get('actions', [])[:MAX_ACTIONS]:
-                try:
-                    outcome = game.submit(action, dry_run)
-                except Exception as error:
-                    # 单条被策略拒绝或写错路径不影响其余调整，原因写进日报。
-                    outcome = {'status': 'rejected', 'detail': getattr(error, 'message', None) or str(error)}
-                actions.append({**action, **outcome})
+            actions = submit_all(game, plan.get('actions', []), dry_run)
             report = format_report(goals, request, plan.get('summary', ''), actions, dry_run)
             path = self.save(report)
             self.steward.audit.append('cycle', actor='steward', dry_run=dry_run, report=str(path),
-                                      actions=[{'target': item.get('path') or item.get('task'),
-                                                'status': item['status']} for item in actions])
+                                      instance=goals.instance, **action_log(actions))
         return {'summary': plan.get('summary', ''), 'actions': actions, 'report': report, 'path': str(path)}
 
     def save(self, report: str) -> Path:

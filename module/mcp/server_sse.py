@@ -483,6 +483,7 @@ def create_app(configs=None, runtime=None, *, manage_runtime=True, legacy=False)
     if not legacy:
         steward_tools = StewardTools(tools)
         application.mount("/steward", create_steward_app(steward_tools))
+        application.state.steward_tools = steward_tools
         application.state.steward_background = StewardBackground(steward_tools.loop)
     application.state.streamable_manager = streamable_manager
     application.state.close_streamable = close_streamable_manager
