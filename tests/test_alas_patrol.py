@@ -1464,6 +1464,25 @@ class PatrolTest(unittest.TestCase):
         self.assertEqual([f["key"] for f in patrol.alas_findings(summary, late_daily, past_limit)],
                          ["alas:stalled:heartbeat_expired,task_error"])
 
+    def test_px3624_room_not_downloaded_is_not_task_error(self):
+        # 真机日志：Aegir 房间资源没下载，宿舍计划跳过互动后正常结束，调度器继续等待下一个任务
+        start = "2026-12-26 14:00:05.679 | INFO | [AzurPilot] 调度器: 开始任务 `PrivateQuarters`"
+        benign = "2026-12-26 14:00:12.236 | ERROR | [宿舍计划-互动] 无法进入 Aegir 的房间，请先下载所需资源"
+        end = "2026-12-26 14:00:12.276 | INFO | [AzurPilot] 调度器: 结束任务 `PrivateQuarters`"
+        wait = "2026-12-26 14:00:12.311 | INFO | [AzurPilot] 等待直到 2026-12-26 14:48:37 执行任务 `Commission`"
+        stuck = "2026-12-26 14:00:11.000 | ERROR | [错误] 游戏状态无法推进"
+        now = datetime(2026, 12, 26, 14, 23, 2)
+        summary = {"state": "stalled", "stalled_reasons": ["heartbeat_expired", "task_error"],
+                   "webui": {"available": True}, "emulator": {"online": True}}
+        for lines, expected in (
+            ([start, benign, end, wait], []),
+            ([start, stuck, benign, end, wait], ["alas:stalled:task_error"]),
+            ([start, benign, end, stuck, wait], ["alas:stalled:task_error"]),
+            ([start, benign], ["alas:stalled:heartbeat_expired,task_error"]),
+        ):
+            with self.subTest(lines=lines), patch.object(patrol, "log"):
+                self.assertEqual([f["key"] for f in patrol.alas_findings(summary, lines, now)], expected)
+
 
 if __name__ == "__main__":
     unittest.main()

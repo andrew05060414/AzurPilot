@@ -114,6 +114,13 @@ SCHEDULER_ACTIVE_MARKERS = (SCHEDULER_STARTED, TASK_STARTED, "<<< 应用重启 >
 WORKER_START_BANNER = "START"
 # process_manager._run_process() 在 worker 正常结束时写的标记（如 `[alas] exited. Reason: Finish`）。
 WORKER_FINISHED = "exited. Reason: Finish"
+TASK_ENDED = "[AzurPilot] 调度器: 结束任务"
+# 任务内部会打 ERROR、但任务照常结束的已知提示（PX-3624），整行消息精确匹配：
+# - 宿舍计划：目标舰娘的房间资源没下载，取消下载弹窗后跳过互动，每天 14:00 一次
+TASK_BENIGN_ERROR_RE = re.compile(r"\[宿舍计划-互动\] 无法进入 .+ 的房间，请先下载所需资源")
+TASK_ERROR_LINE_RE = re.compile(r"\| (?:ERROR|CRITICAL) \| (?P<message>.*)$")
+# 与 alas_maintenance_probe.TASK_ERROR_PATTERNS 对应：不带 ERROR 级别也会让探针报 task_error 的内容。
+TASK_ERROR_MARKERS = ("[错误]", "GameStuckError")
 # ServerChecker 维护等待识别（PX-2945）：参考 module/server_checker.py 与 alas.py:3091-3097。
 # 仅在尾部停在配对的「暂不可用 + 将在 <N>s 后重试」且未超 N + 300s 时抑制 heartbeat_expired 与进入前遗留的 task_error。
 SERVER_UNAVAILABLE_RE = re.compile(
@@ -381,6 +388,27 @@ def latest_instance_log_lines(root: Path, instance: str, now: datetime) -> list[
         return []
 
 
+def only_benign_task_errors(log_lines: list[str]) -> bool:
+    """最近一个任务只报过已知无害的 ERROR，且报错后已正常结束。
+
+    只看探针同样读取的最后 200 行；遇到任何其它报错，或任务还没结束，都返回 False 照常告警。
+    """
+    ended = False
+    found = False
+    for line in reversed(log_lines[-200:]):
+        if TASK_STARTED in line:
+            break
+        if TASK_ENDED in line:
+            ended = True
+            continue
+        m = TASK_ERROR_LINE_RE.search(line)
+        if m and ended and TASK_BENIGN_ERROR_RE.fullmatch(m["message"].strip()):
+            found = True
+        elif m or any(marker in line for marker in TASK_ERROR_MARKERS):
+            return False
+    return found
+
+
 def stuck_findings(log_lines: list[str], now: datetime) -> list[dict[str, Any]]:
     """窗口内重复出现「游戏状态无法推进」，按异常文本归类。"""
     cutoff = now - timedelta(minutes=STUCK_WINDOW_MIN)
@@ -592,6 +620,9 @@ def alas_findings(summary: dict[str, Any], lines: list[str], now: datetime,
     if "heartbeat_expired" in reasons and scheduler_is_sleeping(lines, now):
         log("ALAS 心跳过期，但调度器在合法等待，不告警")
         reasons.remove("heartbeat_expired")
+    if "task_error" in reasons and only_benign_task_errors(lines):
+        log("ALAS 最近任务只有已知无害的报错且已正常结束，不告警 task_error")
+        reasons.remove("task_error")
     hidden = [reason for reason in reasons if reason in WEBUI_DERIVED_REASONS] if manual_stop else []
     if hidden:
         # 停止后日志不再更新，心跳会先过期、旧日志归档后还会变成缺失，两种都是预期（QA-002）。
